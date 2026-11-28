@@ -126,6 +126,10 @@ def build_algorithm_configuration(
             kl_target=reinforcement_learning_configuration.kullback_leibler_target,
             vf_loss_coeff=reinforcement_learning_configuration.value_function_loss_coefficient,
         )
+        if reinforcement_learning_configuration.group_critic:
+            from maxalaar_reinforcement_learning.group_critic.group_critic_learner import GroupCriticLearner
+
+            algorithm_configuration.learners(learner_class=GroupCriticLearner)
 
     if isinstance(algorithm_configuration, DQNConfig):
         algorithm_configuration.training(

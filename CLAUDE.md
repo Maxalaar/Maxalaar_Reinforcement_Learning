@@ -37,6 +37,15 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   scripts/export_policies.py exports existing checkpoints. The thesis export (forward_onnx, deterministic action) stays.
   An architecture to export must not branch on the data (`if mask.any():` breaks torch.export).
 
+- A critic per group of agents (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-11-28;
+  group_critic/): RLlib 2.54 has none on its new API stack (its MAPPO example, ray PR #56309, is not merged).
+  `configuration.group_critic = True` (PPO) puts GroupCriticLearner: GroupAdvantageEstimation in place of RLlib's GAE
+  connector computes the critic once per group and time step and GAE on the group's trajectory, every member acting
+  then getting the group's advantage (a member that dies gets what follows its death, so agents can be terminated at
+  once and batch_mode "truncate_episodes" works); the value loss is weighted by 1 / (members acting then). The
+  environment gives each agent's group and time step in its infos (critic_group, critic_time), and the critic's input
+  must be the same for every member. Not done: storing the critic's input once per group (memory).
+
 ## Known issues / follow-ups
 - DensePPO + restore + evaluation on the local env runner: device mismatch (pre-existing with Ray 2.48); xfail test.
 - Machine profiles (resources separate from experiments) not done yet; only cart_pole and cubeball configurations

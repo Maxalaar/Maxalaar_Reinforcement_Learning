@@ -1,0 +1,104 @@
+"""PPO with a critic per group of agents (group_advantage_estimation.py).
+
+RLlib's PPOTorchLearner, with two changes:
+    - its learner pipeline computes the advantages with GroupAdvantageEstimation in place of GeneralAdvantageEstimation;
+    - the value loss is a mean weighted by WEIGHT_COLUMN, 1 / (members acting at that time step): a time step of a group
+      counts once, however many of its agents act then (an unweighted mean would count it once per agent).
+The policy loss, the entropy and the KL are RLlib's.
+"""
+
+from typing import Any, Dict
+
+from ray.rllib.algorithms.ppo.ppo import (
+    LEARNER_RESULTS_KL_KEY,
+    LEARNER_RESULTS_VF_EXPLAINED_VAR_KEY,
+    LEARNER_RESULTS_VF_LOSS_UNCLIPPED_KEY,
+    PPOConfig,
+)
+from ray.rllib.algorithms.ppo.torch.ppo_torch_learner import PPOTorchLearner
+from ray.rllib.connectors.learner import GeneralAdvantageEstimation
+from ray.rllib.core.columns import Columns
+from ray.rllib.core.learner.learner import ENTROPY_KEY, POLICY_LOSS_KEY, VF_LOSS_KEY
+from ray.rllib.evaluation.postprocessing import Postprocessing
+from ray.rllib.utils.framework import try_import_torch
+from ray.rllib.utils.torch_utils import explained_variance
+from ray.rllib.utils.typing import ModuleID, TensorType
+
+from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import (
+    WEIGHT_COLUMN,
+    GroupAdvantageEstimation,
+)
+
+torch, _ = try_import_torch()
+
+
+class GroupCriticLearner(PPOTorchLearner):
+    def build(self) -> None:
+        super().build()
+        if self._learner_connector is not None and self.config.add_default_connectors_to_learner_pipeline:
+            self._learner_connector.remove(GeneralAdvantageEstimation)
+            self._learner_connector.append(GroupAdvantageEstimation(gamma=self.config.gamma, lambda_=self.config.lambda_))
+
+    def compute_loss_for_module(
+        self,
+        *,
+        module_id: ModuleID,
+        config: PPOConfig,
+        batch: Dict[str, Any],
+        fwd_out: Dict[str, TensorType],
+    ) -> TensorType:
+        """PPOTorchLearner's loss (RLlib 2.54), the value loss weighted by WEIGHT_COLUMN."""
+        module = self.module[module_id].unwrapped()
+        mask = batch[Columns.LOSS_MASK] if Columns.LOSS_MASK in batch else None
+
+        def masked_mean(data):
+            return torch.mean(data) if mask is None else torch.sum(data[mask]) / torch.sum(mask)
+
+        current_distribution = module.get_train_action_dist_cls().from_logits(fwd_out[Columns.ACTION_DIST_INPUTS])
+        previous_distribution = module.get_exploration_action_dist_cls().from_logits(batch[Columns.ACTION_DIST_INPUTS])
+        probability_ratio = torch.exp(
+            current_distribution.logp(batch[Columns.ACTIONS]) - batch[Columns.ACTION_LOGP]
+        )
+        if config.use_kl_loss:
+            mean_kl_loss = masked_mean(previous_distribution.kl(current_distribution))
+        else:
+            mean_kl_loss = torch.tensor(0.0, device=probability_ratio.device)
+        entropy = current_distribution.entropy()
+        advantages = batch[Postprocessing.ADVANTAGES]
+        surrogate_loss = torch.min(
+            advantages * probability_ratio,
+            advantages * torch.clamp(probability_ratio, 1 - config.clip_param, 1 + config.clip_param),
+        )
+
+        # The value loss, each time step of a group counted once.
+        values = module.compute_values(batch, embeddings=fwd_out.get(Columns.EMBEDDINGS))
+        value_loss = torch.pow(values - batch[Postprocessing.VALUE_TARGETS], 2.0)
+        value_loss_clipped = torch.clamp(value_loss, 0, config.vf_clip_param)
+        weights = batch[WEIGHT_COLUMN]
+        total_weight = torch.clamp(torch.sum(weights), min=1e-8)
+        mean_value_loss = torch.sum(weights * value_loss_clipped) / total_weight
+        mean_value_unclipped_loss = torch.sum(weights * value_loss) / total_weight
+
+        entropy_coefficient = self.entropy_coeff_schedulers_per_module[module_id].get_current_value()
+        total_loss = (
+            masked_mean(-surrogate_loss - entropy_coefficient * entropy) + config.vf_loss_coeff * mean_value_loss
+        )
+        if config.use_kl_loss:
+            total_loss += self.curr_kl_coeffs_per_module[module_id] * mean_kl_loss
+
+        acting = weights > 0
+        self.metrics.log_dict(
+            {
+                POLICY_LOSS_KEY: -masked_mean(surrogate_loss),
+                VF_LOSS_KEY: mean_value_loss,
+                LEARNER_RESULTS_VF_LOSS_UNCLIPPED_KEY: mean_value_unclipped_loss,
+                LEARNER_RESULTS_VF_EXPLAINED_VAR_KEY: explained_variance(
+                    batch[Postprocessing.VALUE_TARGETS][acting], values[acting]
+                ),
+                ENTROPY_KEY: masked_mean(entropy),
+                LEARNER_RESULTS_KL_KEY: mean_kl_loss,
+            },
+            key=module_id,
+            window=1,
+        )
+        return total_loss

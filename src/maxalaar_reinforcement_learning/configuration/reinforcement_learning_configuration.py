@@ -51,6 +51,10 @@ class ReinforcementLearningConfiguration:
         # With a number of agents that varies (agents that die), only 'agent_steps' with batch_mode
         # 'truncate_episodes' gives batches of a fixed size (to a step of every agent per env runner).
         self.count_steps_by: str | _NotProvided = NotProvided
+        # PPO only: a critic per group of agents (group_critic/): the advantages and the value loss per group and time
+        # step, for agents sharing their reward. Each agent's infos must give its group and the time step
+        # (GROUP_INFORMATION_KEY, TIME_INFORMATION_KEY), and the critic's input must be the same for every member.
+        self.group_critic: bool = False
 
         # DQN only
         self.tau: float | _NotProvided = NotProvided
