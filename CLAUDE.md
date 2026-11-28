@@ -44,7 +44,10 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   then getting the group's advantage (a member that dies gets what follows its death, so agents can be terminated at
   once and batch_mode "truncate_episodes" works); the value loss is weighted by 1 / (members acting then). The
   environment gives each agent's group and time step in its infos (critic_group, critic_time), and the critic's input
-  must be the same for every member. Not done: storing the critic's input once per group (memory).
+  must be the same for every member. The critic's input can come once per group and time step in the infos of one
+  member (critic_observation), out of the agents' observations: the connector builds a table of them per update
+  (critic_tables) and each row's index (critic_index), and the value loss runs the critic on the table's rows the
+  minibatch refers to. The module then needs the critic's observation space apart (its model_config).
 
 ## Known issues / follow-ups
 - DensePPO + restore + evaluation on the local env runner: device mismatch (pre-existing with Ray 2.48); xfail test.

@@ -11,6 +11,8 @@ from ray.rllib.evaluation.postprocessing import Postprocessing
 from ray.rllib.utils.postprocessing.episodes import add_one_ts_to_episodes_and_truncate
 
 from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import (
+    CRITIC_INDEX_COLUMN,
+    CRITIC_OBSERVATION_INFORMATION_KEY,
     GROUP_INFORMATION_KEY,
     TIME_INFORMATION_KEY,
     WEIGHT_COLUMN,
@@ -172,3 +174,59 @@ def test_the_infos_must_give_the_group_and_the_time():
     )
     with pytest.raises(ValueError, match=GROUP_INFORMATION_KEY):
         estimated([episode])
+
+
+def critic_in_infos(episode_builder):
+    """The same game, the critic's input in the infos of one living member per group and time step, the agents'
+    observations meaningless (99): as an environment that stores the critic's input once per group."""
+    import ray.rllib.env.multi_agent_episode as module
+
+    original_reset, original_step = module.MultiAgentEpisode.add_env_reset, module.MultiAgentEpisode.add_env_step
+    representatives = {"A": "a1", "B": "b1"}
+
+    def with_critic(observations, infos):
+        infos = {agent: dict(information) for agent, information in infos.items()}
+        for agent, information in infos.items():
+            if representatives[information[GROUP_INFORMATION_KEY]] == agent:
+                information[CRITIC_OBSERVATION_INFORMATION_KEY] = observations[agent].copy()
+        return {agent: observation(99.0) for agent in observations}, infos
+
+    def reset(self, *, observations, infos=None, **kwargs):
+        observations, infos = with_critic(observations, infos)
+        return original_reset(self, observations=observations, infos=infos, **kwargs)
+
+    def step(self, *, observations, infos=None, **kwargs):
+        observations, infos = with_critic(observations, infos)
+        return original_step(self, observations=observations, infos=infos, **kwargs)
+
+    module.MultiAgentEpisode.add_env_reset, module.MultiAgentEpisode.add_env_step = reset, step
+    try:
+        return episode_builder()
+    finally:
+        module.MultiAgentEpisode.add_env_reset, module.MultiAgentEpisode.add_env_step = original_reset, original_step
+
+
+def test_the_critics_input_can_come_once_per_group_from_the_infos():
+    from_rows, _ = estimated([two_groups_episode()])
+    connector_batch, rows = estimated([critic_in_infos(two_groups_episode)])
+    # The same advantages and targets as with the critic on the agents' rows, though their observations are 99.
+    for column in (Postprocessing.ADVANTAGES, Postprocessing.VALUE_TARGETS, WEIGHT_COLUMN):
+        assert torch.allclose(connector_batch[column], from_rows[column]), column
+    # Each action row knows its row of the critic table; the artificial rows -1.
+    index = {row: position for position, row in enumerate(rows)}
+    critic_index = connector_batch[CRITIC_INDEX_COLUMN].numpy()
+    assert critic_index[index[("a1", 0)]] == critic_index[index[("a2", 0)]] >= 0
+    assert critic_index[index[("a1", 3)]] == -1
+
+
+def test_the_value_loss_runs_the_critic_once_per_row_of_the_table_in_the_minibatch():
+    from maxalaar_reinforcement_learning.group_critic.group_critic_learner import GroupCriticLearner
+
+    learner = GroupCriticLearner.__new__(GroupCriticLearner)
+    learner._group_advantage_estimation = GroupAdvantageEstimation(gamma=GAMMA, lambda_=LAMBDA)
+    learner._group_advantage_estimation.critic_tables = {"policy": {Columns.OBS: torch.tensor([[0.5], [0.4], [-0.5]])}}
+    minibatch = {CRITIC_INDEX_COLUMN: torch.tensor([1, 0, 0, -1, 2])}
+    ValueInObservation.rows_valued = 0
+    values = learner._values("policy", ValueInObservation(), minibatch, {})
+    assert values.tolist() == pytest.approx([0.4, 0.5, 0.5, 0.5, -0.5])  # -1: an artificial row, of weight 0
+    assert ValueInObservation.rows_valued == 3

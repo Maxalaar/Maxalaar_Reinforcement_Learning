@@ -1,9 +1,11 @@
 """PPO with a critic per group of agents (group_advantage_estimation.py).
 
-RLlib's PPOTorchLearner, with two changes:
+RLlib's PPOTorchLearner, with these changes:
     - its learner pipeline computes the advantages with GroupAdvantageEstimation in place of GeneralAdvantageEstimation;
     - the value loss is a mean weighted by WEIGHT_COLUMN, 1 / (members acting at that time step): a time step of a group
       counts once, however many of its agents act then (an unweighted mean would count it once per agent).
+    - when the environment gives the critic's input in the infos, once per group and time step, the critic runs on the
+      rows of that table the minibatch refers to (CRITIC_INDEX_COLUMN), not on the agents' rows.
 The policy loss, the entropy and the KL are RLlib's.
 """
 
@@ -25,6 +27,7 @@ from ray.rllib.utils.torch_utils import explained_variance
 from ray.rllib.utils.typing import ModuleID, TensorType
 
 from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import (
+    CRITIC_INDEX_COLUMN,
     WEIGHT_COLUMN,
     GroupAdvantageEstimation,
 )
@@ -32,12 +35,33 @@ from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation imp
 torch, _ = try_import_torch()
 
 
+def _select(value, indices):
+    """Rows ``indices`` of a (nested) batch column."""
+    if isinstance(value, dict):
+        return {key: _select(leaf, indices) for key, leaf in value.items()}
+    return value[indices]
+
+
 class GroupCriticLearner(PPOTorchLearner):
     def build(self) -> None:
         super().build()
         if self._learner_connector is not None and self.config.add_default_connectors_to_learner_pipeline:
             self._learner_connector.remove(GeneralAdvantageEstimation)
-            self._learner_connector.append(GroupAdvantageEstimation(gamma=self.config.gamma, lambda_=self.config.lambda_))
+            self._group_advantage_estimation = GroupAdvantageEstimation(
+                gamma=self.config.gamma, lambda_=self.config.lambda_
+            )
+            self._learner_connector.append(self._group_advantage_estimation)
+
+    def _values(self, module_id: ModuleID, module, batch: Dict[str, Any], fwd_out) -> TensorType:
+        """The critic's value of each row: from the critic table when the inputs came from the infos (the critic runs
+        once per group and time step of the minibatch), else from the rows."""
+        if CRITIC_INDEX_COLUMN not in batch:
+            return module.compute_values(batch, embeddings=fwd_out.get(Columns.EMBEDDINGS))
+        table = self._group_advantage_estimation.critic_tables[module_id]
+        indices = batch[CRITIC_INDEX_COLUMN].long()
+        used, position = torch.unique(indices.clamp(min=0), return_inverse=True)
+        # Artificial rows (-1) get the value of row 0: their weight is 0.
+        return module.compute_values(_select(table, used))[position]
 
     def compute_loss_for_module(
         self,
@@ -71,7 +95,7 @@ class GroupCriticLearner(PPOTorchLearner):
         )
 
         # The value loss, each time step of a group counted once.
-        values = module.compute_values(batch, embeddings=fwd_out.get(Columns.EMBEDDINGS))
+        values = self._values(module_id, module, batch, fwd_out)
         value_loss = torch.pow(values - batch[Postprocessing.VALUE_TARGETS], 2.0)
         value_loss_clipped = torch.clamp(value_loss, 0, config.vf_clip_param)
         weights = batch[WEIGHT_COLUMN]
