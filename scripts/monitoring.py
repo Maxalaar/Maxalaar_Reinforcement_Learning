@@ -1,175 +1,214 @@
-"""The trainings' curves in the browser, in one command (MLflow; monitoring/mlflow_tracking.py).
+"""The trainings' curves on one page, in the browser (Trackio, Hugging Face): a few chosen curves, every version of an
+experimentation on each, light theme.
 
-    1. adds to experiments/mlflow.db the iterations of every training it lacks (scripts/synchronize_mlflow.py);
-    2. starts the MLflow web interface from the conda environment MLflow_Interface (the full mlflow; created once by
-       conda create -n MLflow_Interface python=3.13 && conda activate MLflow_Interface && pip install mlflow==3.17.2);
-    3. opens the browser: the experiment's runs (one per training version), then one tab per curve of CURVES with every
-       version of the experiment on it.
-Ctrl+C stops the interface.
+Run it with any python, from the repository whose experiments/ to show:
+    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py                       # the one trained last
+    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py one_versus_one_ppo    # another experimentation
+It runs itself again in the conda environment Trackio_Interface when its python has no trackio (created once by
+conda create -n Trackio_Interface python=3.13 && conda activate Trackio_Interface && pip install trackio==0.45.1).
 
-From the repository whose experiments/ to show, in its training environment (./run.sh activates it):
-    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py                    # the latest trained
-    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py combined_arms_self_play_ppo
+What it does:
+    1. reads the result.json of every training in experiments/ (only what changed since the last time) and writes the
+       chosen curves into experiments/trackio/, one Trackio project per experimentation, one run per training version:
+       learning, episode and performance for every reinforcement learning (curves()), then the sections of the
+       repository's own configurations/monitoring_curves.py when it has one (a variable monitoring_curves: curve name
+       -> function of a Tune result giving a number or None; plain python, run here without the repository's packages);
+    2. starts the Trackio dashboard and opens it on that experimentation, light theme. Ctrl+C stops it.
 """
 
-import argparse
+import hashlib
+import inspect
 import json
+import math
 import os
-import socket
+import shutil
 import subprocess
 import sys
-import time
-import urllib.request
-import webbrowser
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 
-from maxalaar_reinforcement_learning.monitoring.mlflow_tracking import (
-    DEFAULT_STORE_PATH,
-    LAST_RESULT_TIME_TAG,
-    synchronize_training,
-    tracking_uri,
-)
-
-INTERFACE_ENVIRONMENT = 'MLflow_Interface'
-# One tab each: the metrics to plot together, by the end of their name ('champion/': its start).
-CURVES = [
-    ('/entropy',),
-    ('/vf_explained_var',),
-    ('/vf_loss',),
-    ('env_runners/episode_len_mean',),
-    ('env_runners/victory_rate', 'env_runners/defeat_rate'),
-    ('champion/',),
-    ('time_this_iter_s',),
-]
+ENVIRONMENT = 'Trackio_Interface'
+EXPERIMENTS = Path('experiments')
+STORE = EXPERIMENTS / 'trackio'
+STATE_FILE = STORE / 'imported.json'
 
 
-def matches(name: str, pattern: str) -> bool:
-    return name.startswith(pattern) if pattern.endswith('/') else name.endswith(pattern)
-
-
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
-        connection.bind(('127.0.0.1', 0))
-        return connection.getsockname()[1]
-
-
-def interface_executable() -> Path:
-    """The mlflow of the conda environment MLflow_Interface."""
-    listing = json.loads(subprocess.run(['conda', 'env', 'list', '--json'], capture_output=True, text=True, check=True).stdout)
+def _python_with_trackio() -> str:
+    """The python of the conda environment Trackio_Interface."""
+    try:
+        listing = json.loads(subprocess.run(['conda', 'env', 'list', '--json'], capture_output=True, text=True, check=True).stdout)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f'trackio is not installed here and conda is not found ({error})')
     for environment in listing['envs']:
-        if Path(environment).name == INTERFACE_ENVIRONMENT and (Path(environment) / 'bin' / 'mlflow').exists():
-            return Path(environment) / 'bin' / 'mlflow'
+        python = Path(environment) / 'bin' / 'python'
+        if Path(environment).name == ENVIRONMENT and python.exists():
+            return str(python)
     raise SystemExit(
-        f'No conda environment {INTERFACE_ENVIRONMENT} with mlflow: conda create -n {INTERFACE_ENVIRONMENT} python=3.13 '
-        f'&& conda activate {INTERFACE_ENVIRONMENT} && pip install mlflow==3.17.2'
+        f'No conda environment {ENVIRONMENT}: conda create -n {ENVIRONMENT} python=3.13 && conda activate {ENVIRONMENT} '
+        f'&& pip install trackio==0.45.1'
     )
 
 
-def synchronize(experiments: Path, store: Path) -> None:
-    versions = sorted({result.parent.parent for result in experiments.glob('*/reinforcement_learning/*/version_*/*/result.json')})
-    for version in versions:
-        added = synchronize_training(version, store)
-        if added:
-            print(f'MLflow: {added} iterations added from {version.relative_to(experiments)}', flush=True)
+# Trackio keeps its data where TRACKIO_DIR says, read when it is imported.
+os.environ['TRACKIO_DIR'] = str(STORE.resolve())
+try:
+    import trackio  # noqa: F401
+except ImportError:
+    python = _python_with_trackio()
+    os.execv(python, [python, os.path.abspath(__file__), *sys.argv[1:]])
 
 
-def wait_until_ready(port: int, process: subprocess.Popen, timeout: float = 120) -> None:
-    start = time.time()
-    while time.time() - start < timeout:
-        if process.poll() is not None:
-            raise SystemExit(f'The MLflow interface stopped (code {process.returncode})')
-        try:
-            with urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=2) as response:
-                if response.status == 200:
-                    return
-        except OSError:
-            pass
-        time.sleep(0.5)
-    raise SystemExit(f'The MLflow interface did not answer within {timeout:.0f} s')
+def _policy_metrics(result: dict) -> dict:
+    """The learner metrics of the (first) policy."""
+    learners = result.get('learners', {})
+    for name, values in learners.items():
+        if name != '__all_modules__' and isinstance(values, dict):
+            return values
+    return {}
 
 
-def metric_page(port: int, experiment_id: str, run_ids: list, keys: list) -> str:
-    """The MLflow page plotting ``keys`` for ``run_ids`` against the training iteration."""
-    parameters = {
-        'runs': json.dumps(run_ids),
-        'metric': quote(json.dumps(keys[0])),
-        'experiments': json.dumps([experiment_id]),
-        'plot_metric_keys': quote(json.dumps(keys)),
-        'plot_layout': '{}',
-        'x_axis': 'step',
-        'y_axis_scale': 'linear',
-        'line_smoothness': '1',
-        'show_point': 'false',
-        'deselected_curves': '[]',
-        'last_linear_y_axis_range': '[]',
+def _number(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def curves(result: dict) -> dict:
+    """The curves of every reinforcement learning, from a Tune result, by section ('learning/entropy')."""
+    policy = _policy_metrics(result)
+    runners = result.get('env_runners', {})
+    seconds = _number(result.get('time_this_iter_s'))
+    steps = _number(runners.get('num_env_steps_sampled'))
+    chosen = {
+        'learning/entropy': policy.get('entropy'),
+        'learning/policy_loss': policy.get('policy_loss'),
+        'learning/kullback_leibler': policy.get('mean_kl_loss'),
+        'learning/critic_explained_variance': policy.get('vf_explained_var'),
+        'learning/critic_loss': policy.get('vf_loss'),
+        'episode/score': runners.get('episode_return_mean'),
+        'episode/length': runners.get('episode_len_mean'),
+        'performance/seconds_per_iteration': seconds,
+        'performance/environment_steps_per_second': steps / seconds if steps and seconds else None,
     }
-    return f'http://127.0.0.1:{port}/#/metric?' + '&'.join(f'{key}={value}' for key, value in parameters.items())
+    return {key: number for key, value in chosen.items() if (number := _number(value)) is not None}
 
 
-def pages(port: int, store: Path, experimentation: str | None) -> list[str]:
-    from mlflow.tracking import MlflowClient
+def repository_curves() -> dict:
+    """configurations/monitoring_curves.py of the repository (curve name -> function of a result), if it has one."""
+    path = Path('configurations') / 'monitoring_curves.py'
+    if not path.exists():
+        return {}
+    namespace: dict = {}
+    exec(compile(path.read_text(), str(path), 'exec'), namespace)
+    return namespace['monitoring_curves']
 
-    client = MlflowClient(tracking_uri(store))
-    experiments = [experiment for experiment in client.search_experiments() if experiment.name != 'Default']
-    if experimentation is not None:
-        experiments = [experiment for experiment in experiments if experiment.name == experimentation]
-        if not experiments:
-            raise SystemExit(f'No MLflow experiment {experimentation!r}')
-    if not experiments:
-        raise SystemExit('No training in MLflow yet')
-    def latest_result(experiment) -> int:
-        runs = client.search_runs([experiment.experiment_id])
-        return max((int(run.data.tags.get(LAST_RESULT_TIME_TAG, 0)) for run in runs), default=0)
 
-    experiment = max(experiments, key=latest_result)
-    runs = client.search_runs([experiment.experiment_id], order_by=['attributes.run_name ASC'])
-    print(f'Experiment {experiment.name}: {", ".join(run.info.run_name for run in runs)}', flush=True)
-    run_ids = [run.info.run_id for run in runs]
-    names = sorted({key for run in runs for key in run.data.metrics})
-    opened = [f'http://127.0.0.1:{port}/#/experiments/{experiment.experiment_id}']
-    for endings in CURVES:
-        keys = [name for name in names if any(matches(name, pattern) for pattern in endings)]
-        if keys:
-            opened.append(metric_page(port, experiment.experiment_id, run_ids, keys))
-    return opened
+def all_curves(result: dict, extra: dict) -> dict:
+    chosen = curves(result)
+    for name, function in extra.items():
+        number = _number(function(result))
+        if number is not None:
+            chosen[name] = number
+    return chosen
+
+
+def trainings() -> list[Path]:
+    """Every training version of experiments/: experiments/<experimentation>/reinforcement_learning/<training>/version_N,
+    curriculum stages included."""
+    return sorted({result.parent.parent for result in EXPERIMENTS.rglob('result.json') if result.parent.parent.name.startswith('version_')})
+
+
+def names(version: Path) -> tuple[str, str]:
+    """(project, run) of a training version; a curriculum stage's run carries its curriculum version."""
+    project = version.parents[2].name
+    run = f'{version.parent.name}/{version.name}'
+    if version.parents[3].name.startswith('version_'):
+        run = f'{version.parents[3].name}/{run}'
+    return project, run
+
+
+def results(version: Path, after: int) -> list[dict]:
+    """The results past iteration ``after``, the last report of each iteration kept (a resumed training reports again
+    the iterations after its checkpoint)."""
+    by_iteration = {}
+    for result_file in sorted(version.glob('*/result.json')):
+        with open(result_file) as file:
+            for line in file:
+                if line.strip():
+                    result = json.loads(line)
+                    if result['training_iteration'] > after:
+                        by_iteration[int(result['training_iteration'])] = result
+    return [by_iteration[iteration] for iteration in sorted(by_iteration)]
+
+
+def synchronize() -> dict:
+    """Writes what changed into Trackio; returns the state: version -> size of its result files, last iteration, project,
+    time of its last result."""
+    from trackio.sqlite_storage import SQLiteStorage
+
+    extra = repository_curves()
+    # The curves' definition (this file's and the repository's): changed, everything is read again.
+    repository_file = Path('configurations') / 'monitoring_curves.py'
+    definition = hashlib.sha256(
+        (inspect.getsource(curves) + (repository_file.read_text() if repository_file.exists() else '')).encode()
+    ).hexdigest()
+    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    if state.get('definition') != definition:
+        shutil.rmtree(STORE, ignore_errors=True)
+        state = {}
+    trainings_state = state.setdefault('trainings', {})
+    state['definition'] = definition
+    for version in trainings():
+        key = str(version.resolve())
+        size = sum(path.stat().st_size for path in version.glob('*/result.json'))
+        known = trainings_state.get(key, {})
+        if known.get('size') == size:
+            continue
+        project, run = names(version)
+        new = results(version, known.get('iteration', 0))
+        if new:
+            SQLiteStorage.bulk_log(
+                project,
+                run,
+                [all_curves(result, extra) for result in new],
+                steps=[int(result['training_iteration']) for result in new],
+                timestamps=[datetime.fromtimestamp(result.get('timestamp', 0), timezone.utc).isoformat() for result in new],
+            )
+            print(f'{project} {run}: {len(new)} iterations added', flush=True)
+        trainings_state[key] = {
+            'size': size,
+            'iteration': new[-1]['training_iteration'] if new else known.get('iteration', 0),
+            'project': project,
+            'time': new[-1].get('timestamp', 0) if new else known.get('time', 0),
+        }
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(json.dumps(state, indent=1))
+    return trainings_state
 
 
 if __name__ == '__main__':
+    import argparse
+    import time
+    import webbrowser
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('experimentation', nargs='?', help='The experimentation to show (default: the one trained last)')
-    parser.add_argument('--no_synchronization', action='store_true', help='Show the store as it is')
     arguments = parser.parse_args()
     os.environ.setdefault('DISPLAY', ':0')
+    if not EXPERIMENTS.is_dir():
+        raise SystemExit(f'No experiments/ in {Path.cwd()}: run it from the repository whose trainings to show')
 
-    store = DEFAULT_STORE_PATH
-    if not arguments.no_synchronization:
-        synchronize(Path('experiments'), store)
-    if not store.exists():
-        raise SystemExit(f'No MLflow store at {store.resolve()}: no training found in experiments/')
+    state = synchronize()
+    projects = {entry['project'] for entry in state.values()}
+    project = arguments.experimentation or max(state.values(), key=lambda entry: entry['time'])['project']
+    if project not in projects:
+        raise SystemExit(f'No experimentation {project!r}; there are: {", ".join(sorted(projects))}')
 
-    port = free_port()
-    environment = {**os.environ, 'MLFLOW_DISABLE_AGENT_HINT': '1'}
-    process = subprocess.Popen(
-        [str(interface_executable()), 'ui', '--backend-store-uri', tracking_uri(store), '--host', '127.0.0.1', '--port', str(port)],
-        env=environment,
-        # Its own process group: Ctrl+C reaches this script only, which stops it.
-        start_new_session=True,
-    )
+    server, local_url, _, _ = trackio.show(project=project, open_browser=False, block_thread=False)
+    page = local_url.rstrip('/') + f'/?project={project}&__theme=light'
+    webbrowser.open_new(page)
+    print(f'\n{page}\nCtrl+C to stop.', flush=True)
     try:
-        wait_until_ready(port, process)
-        urls = pages(port, store, arguments.experimentation)
-        webbrowser.open_new(urls[0])
-        for url in urls[1:]:
-            webbrowser.open_new_tab(url)
-        print(f'\nMLflow: http://127.0.0.1:{port}  ({len(urls)} tabs opened). Ctrl+C to stop.', flush=True)
-        process.wait()
+        while True:
+            time.sleep(1)
     except KeyboardInterrupt:
-        print('\nStopping the MLflow interface.')
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-    sys.exit(0)
+        server.close(verbose=False)
+        print('\nStopped.')

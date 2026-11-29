@@ -111,8 +111,6 @@ class ReinforcementLearningConfiguration:
         # Callbacks
         self.callback: DefaultCallbacks | _NotProvided = NotProvided
         self.use_wandb: bool = False
-        # The curves in MLflow as they come (monitoring/mlflow_tracking.py, experiments/mlflow.db): the "mlflow" extra.
-        self.use_mlflow: bool = False
 
         # Stopping Criterion
         self.stopping_criterion: Optional[dict] = None
