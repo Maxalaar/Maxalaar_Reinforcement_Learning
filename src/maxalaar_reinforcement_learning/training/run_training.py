@@ -91,6 +91,10 @@ def _run_configuration(experimentation_configuration: ExperimentationConfigurati
                 log_config=True,
             )
         )
+    if reinforcement_learning_configuration.use_mlflow:
+        from maxalaar_reinforcement_learning.monitoring.mlflow_tracking import MLflowCallback
+
+        callbacks.append(MLflowCallback(version_path))
     if reinforcement_learning_configuration.export_policies_at_checkpoint:
         # Imported here: the export needs the "export" extra (onnx, onnxscript, onnxruntime).
         from maxalaar_reinforcement_learning.export.policy_export import PolicyExportCallback
