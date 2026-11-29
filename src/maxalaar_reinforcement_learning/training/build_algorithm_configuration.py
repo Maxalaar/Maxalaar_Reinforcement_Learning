@@ -156,7 +156,20 @@ def build_algorithm_configuration(
         sample_timeout_s=reinforcement_learning_configuration.sample_timeout_s,
     )
 
-    if reinforcement_learning_configuration.flatten_observations:
+    group_observation_key_spaces = reinforcement_learning_configuration.group_observation_key_spaces
+    if group_observation_key_spaces:
+        if not reinforcement_learning_configuration.group_critic:
+            raise ValueError('group_observation_key_spaces needs group_critic (the learner fills them from its table)')
+        if reinforcement_learning_configuration.flatten_observations:
+            raise ValueError('group_observation_key_spaces needs Dict observations: not flatten_observations')
+        from maxalaar_reinforcement_learning.group_critic.group_observation import AddGroupObservationKeys
+
+        algorithm_configuration.env_runners(
+            env_to_module_connector=lambda env, spaces, device: AddGroupObservationKeys(
+                key_spaces=group_observation_key_spaces,
+            ),
+        )
+    elif reinforcement_learning_configuration.flatten_observations:
         algorithm_configuration.env_runners(
             env_to_module_connector=lambda env, spaces, device: FlattenObservations(
                 multi_agent=reinforcement_learning_configuration.is_multi_agents,

@@ -55,6 +55,10 @@ class ReinforcementLearningConfiguration:
         # step, for agents sharing their reward. Each agent's infos must give its group and the time step
         # (GROUP_INFORMATION_KEY, TIME_INFORMATION_KEY), and the critic's input must be the same for every member.
         self.group_critic: bool = False
+        # With group_critic and the critic's input in the infos: the observation keys the environment leaves out of its
+        # agents' observations, once per group in the critic's input (group_critic/group_observation.py), and their
+        # spaces. The policy still reads them: put back when it acts, taken from the critic table when it learns.
+        self.group_observation_key_spaces: Optional[Dict] = None
 
         # DQN only
         self.tau: float | _NotProvided = NotProvided

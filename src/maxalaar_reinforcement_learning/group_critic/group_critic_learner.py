@@ -5,7 +5,9 @@ RLlib's PPOTorchLearner, with these changes:
     - the value loss is a mean weighted by WEIGHT_COLUMN, 1 / (members acting at that time step): a time step of a group
       counts once, however many of its agents act then (an unweighted mean would count it once per agent).
     - when the environment gives the critic's input in the infos, once per group and time step, the critic runs on the
-      rows of that table the minibatch refers to (CRITIC_INDEX_COLUMN), not on the agents' rows.
+      rows of that table the minibatch refers to (CRITIC_INDEX_COLUMN), not on the agents' rows;
+    - the observation keys the module expects and the agents' rows lack (left out by the environment, once per group
+      in the critic's input: group_observation.py) are taken from that table before the forward pass.
 The policy loss, the entropy and the KL are RLlib's.
 """
 
@@ -51,6 +53,25 @@ class GroupCriticLearner(PPOTorchLearner):
                 gamma=self.config.gamma, lambda_=self.config.lambda_
             )
             self._learner_connector.append(self._group_advantage_estimation)
+
+    def _uncompiled_update(self, batch: Dict, **kwargs):
+        self._add_group_observation_keys(batch)
+        return super()._uncompiled_update(batch, **kwargs)
+
+    def _add_group_observation_keys(self, batch: Dict) -> None:
+        """Each row's observation completed with the keys the module expects and the row lacks, from the critic table
+        (its group and time step; the artificial rows, -1, get row 0's: their loss is masked)."""
+        for module_id, module_batch in batch.items():
+            if CRITIC_INDEX_COLUMN not in module_batch or module_id not in self._group_advantage_estimation.critic_tables:
+                continue
+            observation = module_batch[Columns.OBS]
+            space = self.module[module_id].unwrapped().observation_space
+            missing = [key for key in getattr(space, 'spaces', {}) if key not in observation]
+            if not missing:
+                continue
+            table = self._group_advantage_estimation.critic_tables[module_id][Columns.OBS]
+            indices = module_batch[CRITIC_INDEX_COLUMN].long().clamp(min=0)
+            module_batch[Columns.OBS] = {**observation, **{key: _select(table[key], indices) for key in missing}}
 
     def _values(self, module_id: ModuleID, module, batch: Dict[str, Any], fwd_out) -> TensorType:
         """The critic's value of each row: from the critic table when the inputs came from the infos (the critic runs
