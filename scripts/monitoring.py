@@ -2,8 +2,8 @@
 experimentation on each, light theme.
 
 Run it with any python, from the repository whose experiments/ to show:
-    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py                       # the one trained last
-    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py one_versus_one_ppo    # another experimentation
+    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py                       # every experimentation
+    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py one_versus_one_ppo    # opened on this one
 It runs itself again in the conda environment Trackio_Interface when its python has no trackio (created once by
 conda create -n Trackio_Interface python=3.13 && conda activate Trackio_Interface && pip install trackio==0.45.1).
 
@@ -13,7 +13,8 @@ What it does:
        learning, episode and performance for every reinforcement learning (curves()), then the sections of the
        repository's own configurations/monitoring_curves.py when it has one (a variable monitoring_curves: curve name
        -> function of a Tune result giving a number or None; plain python, run here without the repository's packages);
-    2. starts the Trackio dashboard and opens it on that experimentation, light theme. Ctrl+C stops it.
+    2. starts the Trackio dashboard and opens it, light theme: each experimentation is a project, picked at the top of
+       the page (or the one given). Ctrl+C stops it.
 """
 
 import hashlib
@@ -190,7 +191,7 @@ if __name__ == '__main__':
     import webbrowser
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('experimentation', nargs='?', help='The experimentation to show (default: the one trained last)')
+    parser.add_argument('experimentation', nargs='?', help='The experimentation to open the page on (default: the page lets you pick one)')
     arguments = parser.parse_args()
     os.environ.setdefault('DISPLAY', ':0')
     if not EXPERIMENTS.is_dir():
@@ -198,12 +199,13 @@ if __name__ == '__main__':
 
     state = synchronize()
     projects = {entry['project'] for entry in state.values()}
-    project = arguments.experimentation or max(state.values(), key=lambda entry: entry['time'])['project']
-    if project not in projects:
+    print(f'Experimentations: {", ".join(sorted(projects))}', flush=True)
+    project = arguments.experimentation
+    if project is not None and project not in projects:
         raise SystemExit(f'No experimentation {project!r}; there are: {", ".join(sorted(projects))}')
 
     server, local_url, _, _ = trackio.show(project=project, open_browser=False, block_thread=False)
-    page = local_url.rstrip('/') + f'/?project={project}&__theme=light'
+    page = local_url.rstrip('/') + '/?' + (f'project={project}&' if project else '') + '__theme=light'
     webbrowser.open_new(page)
     print(f'\n{page}\nCtrl+C to stop.', flush=True)
     try:
