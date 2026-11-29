@@ -274,6 +274,15 @@ class PolicyExportCallback(Callback):
         self.environment_configuration = environment_configuration
         self._processes: list = []
 
+    def __setstate__(self, state: dict) -> None:
+        # A resumed experiment unpickles the callback of its first start, which may predate _processes; the processes
+        # of an export do not survive a pickle anyway.
+        self.__dict__.update(state)
+        self._processes = []
+
+    def __getstate__(self) -> dict:
+        return {key: value for key, value in self.__dict__.items() if key != '_processes'}
+
     def on_checkpoint(self, iteration: int, trials: list, trial, checkpoint, **info) -> None:
         self._processes = [process for process in self._processes if process.is_alive()]
         information = {

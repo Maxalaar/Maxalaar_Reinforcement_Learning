@@ -161,6 +161,17 @@ def test_the_callback_exports_each_checkpoint_in_a_process_of_its_own(tmp_path: 
     assert description['environment_configuration'] == {'observation_version': 1}
 
 
+def test_the_callback_of_an_older_pickle_still_exports():
+    """A resumed experiment unpickles the callback of its first start: one pickled without _processes."""
+    import pickle
+
+    callback = PolicyExportCallback({'observation_version': 1})
+    del callback._processes
+    restored = pickle.loads(pickle.dumps(callback))
+    assert restored._processes == []
+    assert restored.environment_configuration == {'observation_version': 1}
+
+
 def test_a_configuration_is_written_as_json_data():
     configuration = {'scenario': Scenario('arena', Side.west, [Scenario, Path('a/b')]), 'size': np.float32(2.5)}
     assert to_json(configuration) == {
