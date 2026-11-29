@@ -1,7 +1,7 @@
 """The trainings' curves in MLflow: one MLflow experiment per experimentation, one run per training version.
 
 A local SQLite store, experiments/mlflow.db (relative to the working directory, as experiments/), shown by
-`mlflow ui --backend-store-uri sqlite:///experiments/mlflow.db` (scripts/mlflow_interface.sh). Only the tracking client
+`mlflow ui --backend-store-uri sqlite:///experiments/mlflow.db` (scripts/monitoring.py). Only the tracking client
 is needed to write (mlflow-skinny, sqlalchemy, alembic: the "mlflow" extra); the web interface runs from an
 environment of its own with the full mlflow package of the same version (its pyarrow pin would downgrade Ray's).
 
@@ -29,6 +29,9 @@ os.environ.setdefault('MLFLOW_DISABLE_AGENT_HINT', '1')
 
 DEFAULT_STORE_PATH = Path('experiments') / 'mlflow.db'
 TRAINING_PATH_TAG = 'training_path'
+RESULT_SIZE_TAG = 'result_files_size'
+# The time (ms) of the run's latest result: which training is the latest.
+LAST_RESULT_TIME_TAG = 'last_result_time'
 # Per-agent curves (one per unit of every team: hundreds) and bookkeeping: left out.
 EXCLUDED_PARTS = ('agent_episode_returns_mean', 'agent_steps', 'agent_episode_return_mean', 'module_episode_returns_mean')
 EXCLUDED_KEYS = {'pid', 'timestamp', 'training_iteration', 'done', 'config'}
@@ -59,10 +62,14 @@ def metrics_of(result: dict) -> dict:
 
 
 def _names(version_path: Path) -> tuple[str, str]:
-    """(MLflow experiment, run name) of experiments/<experimentation>/reinforcement_learning/<training>/version_N."""
+    """(MLflow experiment, run name) of experiments/<experimentation>/reinforcement_learning/<training>/version_N; a
+    stage of a curriculum (<curriculum>/version_M/<stage>/reinforcement_learning/...) is named after its version M."""
     version_path = Path(version_path)
     experimentation = version_path.parents[2].name
-    return experimentation, f'{version_path.parent.name}/{version_path.name}'
+    run_name = f'{version_path.parent.name}/{version_path.name}'
+    if version_path.parents[3].name.startswith('version_'):
+        run_name = f'{version_path.parents[4].name}/{version_path.parents[3].name}/{run_name}'
+    return experimentation, run_name
 
 
 def training_run(client, version_path: Path) -> str:
@@ -75,6 +82,8 @@ def training_run(client, version_path: Path) -> str:
         [experiment_id], filter_string=f"tags.{TRAINING_PATH_TAG} = '{version_path}'", max_results=1
     )
     if runs:
+        if runs[0].info.run_name != run_name:
+            client.update_run(runs[0].info.run_id, name=run_name)
         return runs[0].info.run_id
     run = client.create_run(experiment_id, run_name=run_name, tags={TRAINING_PATH_TAG: str(version_path)})
     return run.info.run_id
@@ -95,6 +104,8 @@ def log_results(client, run_id: str, results: Iterable[dict]) -> int:
             pending = pending[BATCH_SIZE:]
     if pending:
         client.log_batch(run_id, metrics=pending)
+    if count:
+        client.set_tag(run_id, LAST_RESULT_TIME_TAG, str(timestamp))
     return count
 
 
@@ -123,8 +134,18 @@ def synchronize_training(version_path: Path, store_path: Path = DEFAULT_STORE_PA
 
     client = MlflowClient(tracking_uri(store_path))
     run_id = training_run(client, version_path)
+    # The sizes of the result files when last read: unchanged, nothing to read (they only grow).
+    size = str(sum(path.stat().st_size for path in Path(version_path).glob('*/result.json')))
+    tags = client.get_run(run_id).data.tags
+    if tags.get(RESULT_SIZE_TAG) == size and LAST_RESULT_TIME_TAG in tags:
+        return 0
     logged = _logged_iterations(client, run_id)
-    return log_results(client, run_id, [result for result in _results(version_path) if result['training_iteration'] > logged])
+    results = _results(version_path)
+    added = log_results(client, run_id, [result for result in results if result['training_iteration'] > logged])
+    if results:
+        client.set_tag(run_id, LAST_RESULT_TIME_TAG, str(int(results[-1].get('timestamp', 0) * 1000)))
+    client.set_tag(run_id, RESULT_SIZE_TAG, size)
+    return added
 
 
 class MLflowCallback(Callback):

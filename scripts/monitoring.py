@@ -1,160 +1,175 @@
+"""The trainings' curves in the browser, in one command (MLflow; monitoring/mlflow_tracking.py).
+
+    1. adds to experiments/mlflow.db the iterations of every training it lacks (scripts/synchronize_mlflow.py);
+    2. starts the MLflow web interface from the conda environment MLflow_Interface (the full mlflow; created once by
+       conda create -n MLflow_Interface python=3.13 && conda activate MLflow_Interface && pip install mlflow==3.17.2);
+    3. opens the browser: the experiment's runs (one per training version), then one tab per curve of CURVES with every
+       version of the experiment on it.
+Ctrl+C stops the interface.
+
+From the repository whose experiments/ to show, in its training environment (./run.sh activates it):
+    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py                    # the latest trained
+    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py combined_arms_self_play_ppo
+"""
+
+import argparse
+import json
 import os
 import socket
-import time
-import webbrowser
-import json
 import subprocess
 import sys
-from multiprocessing import Process
-from typing import List
-import requests
-from urllib.parse import quote, urlencode
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+from urllib.parse import quote
+
+from maxalaar_reinforcement_learning.monitoring.mlflow_tracking import (
+    DEFAULT_STORE_PATH,
+    LAST_RESULT_TIME_TAG,
+    synchronize_training,
+    tracking_uri,
+)
+
+INTERFACE_ENVIRONMENT = 'MLflow_Interface'
+# One tab each: the metrics to plot together, by the end of their name ('champion/': its start).
+CURVES = [
+    ('/entropy',),
+    ('/vf_explained_var',),
+    ('/vf_loss',),
+    ('env_runners/episode_len_mean',),
+    ('env_runners/victory_rate', 'env_runners/defeat_rate'),
+    ('champion/',),
+    ('time_this_iter_s',),
+]
 
 
-def find_free_port() -> int:
-    """Reserve an available TCP port so TensorBoard doesn't silently fall back to another one."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(('', 0))
-        return s.getsockname()[1]
+def matches(name: str, pattern: str) -> bool:
+    return name.startswith(pattern) if pattern.endswith('/') else name.endswith(pattern)
 
 
-def run_tensorboard(port: int):
-    """Run TensorBoard as a subprocess with proper log directory."""
-    path = os.getcwd()
-    print(f"Current working directory: {path}")
-    logdir = os.path.join(path, 'experiments')
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+        connection.bind(('127.0.0.1', 0))
+        return connection.getsockname()[1]
 
-    python_dir = os.path.dirname(sys.executable)
-    tensorboard_bin = os.path.join(python_dir, 'tensorboard')
 
-    # Start TensorBoard as a subprocess
-    process = subprocess.Popen(
-        [tensorboard_bin, '--bind_all', '--port', str(port), '--logdir', logdir],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True
+def interface_executable() -> Path:
+    """The mlflow of the conda environment MLflow_Interface."""
+    listing = json.loads(subprocess.run(['conda', 'env', 'list', '--json'], capture_output=True, text=True, check=True).stdout)
+    for environment in listing['envs']:
+        if Path(environment).name == INTERFACE_ENVIRONMENT and (Path(environment) / 'bin' / 'mlflow').exists():
+            return Path(environment) / 'bin' / 'mlflow'
+    raise SystemExit(
+        f'No conda environment {INTERFACE_ENVIRONMENT} with mlflow: conda create -n {INTERFACE_ENVIRONMENT} python=3.13 '
+        f'&& conda activate {INTERFACE_ENVIRONMENT} && pip install mlflow==3.17.2'
     )
 
-    # Stream output to console
-    for line in process.stdout:
-        print(line, end='')
-    for line in process.stderr:
-        print(line, end='', file=sys.stderr)
+
+def synchronize(experiments: Path, store: Path) -> None:
+    versions = sorted({result.parent.parent for result in experiments.glob('*/reinforcement_learning/*/version_*/*/result.json')})
+    for version in versions:
+        added = synchronize_training(version, store)
+        if added:
+            print(f'MLflow: {added} iterations added from {version.relative_to(experiments)}', flush=True)
 
 
-def list_to_url(list_monitoring: List[str], port: int) -> str:
-    """Generate TensorBoard URL with pinned cards using proper encoding."""
-    # Create card objects
-    cards = [{"plugin": "scalars", "tag": tag} for tag in list_monitoring]
-
-    # Build URL parameters
-    params = {
-        "pinnedCards": json.dumps(cards, separators=(',', ':')),
-        "darkMode": "true"
-    }
-
-    # Encode and construct URL
-    encoded_params = urlencode(params, quote_via=quote, safe="[]{}")
-    return f"http://localhost:{port}/?{encoded_params}#timeseries"
-
-
-def wait_for_tensorboard(port: int, host: str = 'http://localhost', timeout: int = 600):
-    """Wait for TensorBoard to start, handling redirects properly."""
-    url = f"{host}:{port}"
-    start_time = time.time()
-
-    while time.time() - start_time < timeout:
+def wait_until_ready(port: int, process: subprocess.Popen, timeout: float = 120) -> None:
+    start = time.time()
+    while time.time() - start < timeout:
+        if process.poll() is not None:
+            raise SystemExit(f'The MLflow interface stopped (code {process.returncode})')
         try:
-            response = requests.get(url, allow_redirects=True, timeout=2)
-            if response.status_code < 400:  # Accept any successful status
-                return True
-        except (requests.ConnectionError, requests.Timeout):
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=2) as response:
+                if response.status == 200:
+                    return
+        except OSError:
             pass
         time.sleep(0.5)
+    raise SystemExit(f'The MLflow interface did not answer within {timeout:.0f} s')
 
-    raise TimeoutError(f"TensorBoard did not start within {timeout} seconds.")
+
+def metric_page(port: int, experiment_id: str, run_ids: list, keys: list) -> str:
+    """The MLflow page plotting ``keys`` for ``run_ids`` against the training iteration."""
+    parameters = {
+        'runs': json.dumps(run_ids),
+        'metric': quote(json.dumps(keys[0])),
+        'experiments': json.dumps([experiment_id]),
+        'plot_metric_keys': quote(json.dumps(keys)),
+        'plot_layout': '{}',
+        'x_axis': 'step',
+        'y_axis_scale': 'linear',
+        'line_smoothness': '1',
+        'show_point': 'false',
+        'deselected_curves': '[]',
+        'last_linear_y_axis_range': '[]',
+    }
+    return f'http://127.0.0.1:{port}/#/metric?' + '&'.join(f'{key}={value}' for key, value in parameters.items())
 
 
-if __name__ == "__main__":
-    if 'DISPLAY' not in os.environ:
-        os.environ['DISPLAY'] = ':0'
+def pages(port: int, store: Path, experimentation: str | None) -> list[str]:
+    from mlflow.tracking import MlflowClient
 
-    # Define dashboard configurations
-    list_simulation = [
-        'ray/tune/perf/cpu_util_percent',
-        'ray/tune/perf/gpu_util_percent0',
-        'ray/tune/perf/ram_util_percent',
-        'ray/tune/perf/vram_util_percent0',
-        'ray/tune/env_runners/episode_duration_sec_mean',
-        'ray/tune/timers/evaluation_iteration_time_sec',
-        'ray/tune/timers/training_iteration_time_sec',
-        'ray/tune/memory_usage_mb/driver',
-        'ray/tune/memory_usage_mb/env_runners_mean',
-        'ray/tune/memory_usage_mb/env_runners_max',
-        'ray/tune/memory_usage_mb/env_runners_godot_mean',
-        'ray/tune/memory_usage_mb/env_runners_godot_max',
-        'ray/tune/memory_usage_mb/learners_mean',
-        'ray/tune/memory_usage_mb/learners_max',
-        'ray/tune/memory_usage_mb/learners_cuda_allocated_mean',
-        'ray/tune/memory_usage_mb/learners_cuda_reserved_mean',
-        'ray/tune/memory_usage_diagnostics/learners_live_tensor_count_mean',
-    ]
+    client = MlflowClient(tracking_uri(store))
+    experiments = [experiment for experiment in client.search_experiments() if experiment.name != 'Default']
+    if experimentation is not None:
+        experiments = [experiment for experiment in experiments if experiment.name == experimentation]
+        if not experiments:
+            raise SystemExit(f'No MLflow experiment {experimentation!r}')
+    if not experiments:
+        raise SystemExit('No training in MLflow yet')
+    def latest_result(experiment) -> int:
+        runs = client.search_runs([experiment.experiment_id])
+        return max((int(run.data.tags.get(LAST_RESULT_TIME_TAG, 0)) for run in runs), default=0)
 
-    list_learning = [
-        'ray/tune/evaluation/env_runners/episode_return_mean',
-        'ray/tune/env_runners/episode_return_mean',
-        'ray/tune/learners/default_policy/gradients_default_optimizer_global_norm',
-        'ray/tune/env_runners/episode_len_mean',
-        'ray/tune/num_agent_steps_sampled_lifetime/default_agent',
-        'ray/tune/learners/default_policy/policy_loss',
-        'ray/tune/learners/default_policy/vf_loss',
-        'ray/tune/learners/default_policy/vf_loss_unclipped',
-        'ray/tune/learners/default_policy/mean_kl_loss',
-        'ray/tune/learners/default_policy/entropy',
-        'ray/tune/learners/default_policy/td_error_mean',
-    ]
+    experiment = max(experiments, key=latest_result)
+    runs = client.search_runs([experiment.experiment_id], order_by=['attributes.run_name ASC'])
+    print(f'Experiment {experiment.name}: {", ".join(run.info.run_name for run in runs)}', flush=True)
+    run_ids = [run.info.run_id for run in runs]
+    names = sorted({key for run in runs for key in run.data.metrics})
+    opened = [f'http://127.0.0.1:{port}/#/experiments/{experiment.experiment_id}']
+    for endings in CURVES:
+        keys = [name for name in names if any(matches(name, pattern) for pattern in endings)]
+        if keys:
+            opened.append(metric_page(port, experiment.experiment_id, run_ids, keys))
+    return opened
 
-    list_supervised = [
-        'pytorch_lightning/-total_loss_train_epoch',
-        'pytorch_lightning/-action_loss_train_epoch',
-        'pytorch_lightning/-clustering_loss_train_epoch',
-        'pytorch_lightning/-centroid_pairwise_min_epoch',
-        'pytorch_lightning/-embedding_centroid_mean_epoch',
-        'pytorch_lightning/-min_cluster_ratio_epoch',
-        'pytorch_lightning/-max_cluster_ratio_epoch',
-        'pytorch_lightning/-silhouette_score_epoch',
-    ]
 
-    # Reserve a free port up front so a stray process squatting on the default
-    # TensorBoard port (e.g. another app already listening on 6006) can't cause
-    # this script to silently poll the wrong port and hang.
-    port = find_free_port()
-    print(f"Using port {port} for TensorBoard.")
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('experimentation', nargs='?', help='The experimentation to show (default: the one trained last)')
+    parser.add_argument('--no_synchronization', action='store_true', help='Show the store as it is')
+    arguments = parser.parse_args()
+    os.environ.setdefault('DISPLAY', ':0')
 
-    # Start TensorBoard in a separate process
-    process = Process(target=run_tensorboard, args=(port,))
-    process.daemon = True  # Terminate with main process
-    process.start()
+    store = DEFAULT_STORE_PATH
+    if not arguments.no_synchronization:
+        synchronize(Path('experiments'), store)
+    if not store.exists():
+        raise SystemExit(f'No MLflow store at {store.resolve()}: no training found in experiments/')
 
+    port = free_port()
+    environment = {**os.environ, 'MLFLOW_DISABLE_AGENT_HINT': '1'}
+    process = subprocess.Popen(
+        [str(interface_executable()), 'ui', '--backend-store-uri', tracking_uri(store), '--host', '127.0.0.1', '--port', str(port)],
+        env=environment,
+        # Its own process group: Ctrl+C reaches this script only, which stops it.
+        start_new_session=True,
+    )
     try:
-        print("Waiting for TensorBoard to start...")
-        wait_for_tensorboard(port)
-
-        # Open dashboards in browser
-        print("Opening monitoring dashboards...")
-        webbrowser.open_new('http://127.0.0.1:8265')  # Ray dashboard
-        webbrowser.open_new_tab(list_to_url(list_simulation, port))
-        webbrowser.open_new_tab(list_to_url(list_supervised, port))
-        webbrowser.open_new_tab(list_to_url(list_learning, port))
-
-        print("Dashboards opened successfully. Press Ctrl+C to exit.")
-        while True:
-            time.sleep(1)  # Keep main process alive
-
-    except (TimeoutError, Exception) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
+        wait_until_ready(port, process)
+        urls = pages(port, store, arguments.experimentation)
+        webbrowser.open_new(urls[0])
+        for url in urls[1:]:
+            webbrowser.open_new_tab(url)
+        print(f'\nMLflow: http://127.0.0.1:{port}  ({len(urls)} tabs opened). Ctrl+C to stop.', flush=True)
+        process.wait()
     except KeyboardInterrupt:
-        print("\nTerminating TensorBoard process...")
-        sys.exit(0)
+        print('\nStopping the MLflow interface.')
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+    sys.exit(0)

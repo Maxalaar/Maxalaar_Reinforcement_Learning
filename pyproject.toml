@@ -27,7 +27,7 @@ dependencies = [
 # pip install -e ".[export,box2d]" ... ; "all-environments" installs every environment below.
 export = ["onnx", "onnxscript", "onnxruntime", "pnnx", "ncnn"]
 # The curves into MLflow (monitoring/mlflow_tracking.py); the web interface needs the full mlflow, in an environment of
-# its own (scripts/mlflow_interface.sh): its pyarrow pin would downgrade Ray's.
+# its own (scripts/monitoring.py): its pyarrow pin would downgrade Ray's.
 mlflow = ["mlflow-skinny==3.17.2", "sqlalchemy", "alembic"]
 box2d = ["Box2D"]                          # LunarLander, BipedalWalker, CarRacing
 mujoco = ["gymnasium[mujoco]"]             # Ant
