@@ -18,6 +18,7 @@ import dataclasses
 import enum
 import json
 import logging
+import multiprocessing
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,8 @@ OUTPUT_NAME = 'action_distribution_inputs'
 OBSERVATION_INPUT_NAME = 'observation'
 
 logger = logging.getLogger(__name__)
+# PolicyExportCallback: how long the end of an experiment waits for an export still running.
+EXPORT_TIMEOUT_SECONDS = 300
 
 
 def observation_paths(space: gym.Space) -> list[tuple[str, ...]]:
@@ -245,24 +248,51 @@ def export_checkpoint_policies(checkpoint_path: Path, information: Optional[dict
     ]
 
 
+def _export_in_process(checkpoint_path: Path, information: dict) -> None:
+    """PolicyExportCallback's export, in its own process."""
+    try:
+        export_checkpoint_policies(checkpoint_path, information)
+    except Exception:
+        logger.exception('The policies of the checkpoint %s were not exported', checkpoint_path)
+        raise
+
+
 class PolicyExportCallback(Callback):
     """Exports the policies of every checkpoint Tune saves, with the environment configuration they were trained on.
 
-    A failed export is logged and the training goes on: losing hours of training to an export would be worse than a
-    checkpoint without its exported policy (scripts/export_policies.py exports it afterwards).
+    Each export runs in a process of its own (spawned), not waited for: an export keeps ~7 MB in the process that runs
+    it, which no cache reset nor malloc_trim gives back (torch 2.x, measured 2026-11-29); one per checkpoint in the
+    driver made ~0.2 GB/h. Its own process gives everything back when it ends, and the driver does not wait the ~7 s
+    of an export. The exports still running at the end of the experiment are waited for.
+
+    A failed export is logged (in the training's output) and the training goes on: losing hours of training to an
+    export would be worse than a checkpoint without its exported policy (scripts/export_policies.py exports it
+    afterwards).
     """
 
     def __init__(self, environment_configuration: Any):
         self.environment_configuration = environment_configuration
+        self._processes: list = []
 
     def on_checkpoint(self, iteration: int, trials: list, trial, checkpoint, **info) -> None:
+        self._processes = [process for process in self._processes if process.is_alive()]
+        information = {
+            'environment_configuration': self.environment_configuration,
+            'training_iteration': (trial.last_result or {}).get('training_iteration'),
+        }
         try:
-            export_checkpoint_policies(
-                Path(checkpoint.path),
-                {
-                    'environment_configuration': self.environment_configuration,
-                    'training_iteration': (trial.last_result or {}).get('training_iteration'),
-                },
+            process = multiprocessing.get_context('spawn').Process(
+                target=_export_in_process, args=(Path(checkpoint.path), information), daemon=False
             )
+            process.start()
+            self._processes.append(process)
         except Exception:
-            logger.exception('The policies of the checkpoint %s were not exported', checkpoint.path)
+            logger.exception('The export of the policies of the checkpoint %s did not start', checkpoint.path)
+
+    def on_experiment_end(self, trials: list, **info) -> None:
+        for process in self._processes:
+            process.join(timeout=EXPORT_TIMEOUT_SECONDS)
+            if process.is_alive():
+                logger.error('An export of policies still running after %d s: stopped', EXPORT_TIMEOUT_SECONDS)
+                process.terminate()
+        self._processes = []

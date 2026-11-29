@@ -24,6 +24,7 @@ from maxalaar_reinforcement_learning.export.policy_export import (  # noqa: E402
     ONNX_FILE_NAME,
     OUTPUT_NAME,
     POLICIES_DIRECTORY_NAME,
+    PolicyExportCallback,
     export_checkpoint_policies,
     export_policy,
     sample_observations,
@@ -136,6 +137,28 @@ def test_every_policy_of_a_checkpoint_is_exported_beside_it(tmp_path: Path):
     description = json.loads((directories[0] / DESCRIPTION_FILE_NAME).read_text())
     assert (description['policy'], description['training_iteration']) == ('shared_policy', 50)
     assert (directories[0] / ONNX_FILE_NAME).is_file()
+
+
+def test_the_callback_exports_each_checkpoint_in_a_process_of_its_own(tmp_path: Path):
+    """The export runs in a spawned process (its memory given back when it ends), waited for at the experiment's end."""
+    specification = RLModuleSpec(
+        module_class=MaskedPolicy, observation_space=OBSERVATION_SPACE, action_space=gym.spaces.Discrete(3)
+    )
+    MultiRLModuleSpec(rl_module_specs={'shared_policy': specification}).build().save_to_path(
+        tmp_path / 'learner_group' / 'learner' / 'rl_module'
+    )
+    callback = PolicyExportCallback({'observation_version': 1})
+    trial = type('Trial', (), {'last_result': {'training_iteration': 7}})()
+    checkpoint = type('Checkpoint', (), {'path': str(tmp_path)})()
+
+    callback.on_checkpoint(iteration=7, trials=[trial], trial=trial, checkpoint=checkpoint)
+    (process,) = callback._processes
+    callback.on_experiment_end(trials=[trial])
+
+    assert process.exitcode == 0
+    description = json.loads((tmp_path / POLICIES_DIRECTORY_NAME / 'shared_policy' / DESCRIPTION_FILE_NAME).read_text())
+    assert description['training_iteration'] == 7
+    assert description['environment_configuration'] == {'observation_version': 1}
 
 
 def test_a_configuration_is_written_as_json_data():
