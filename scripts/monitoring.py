@@ -1,20 +1,22 @@
-"""The trainings' curves on one page, in the browser (Trackio, Hugging Face): a few chosen curves, every version of an
-experimentation on each, light theme.
+"""Every training of a project on one page, in the browser (Trackio, Hugging Face), light theme.
 
-Run it with any python, from the repository whose experiments/ to show:
-    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py                       # every experimentation
-    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py one_versus_one_ppo    # opened on this one
+Run it with any python, from the folder of the project whose trainings to show (the one holding experiments/):
+    python ../Maxalaar_Reinforcement_Learning/scripts/monitoring.py
 It runs itself again in the conda environment Trackio_Interface when its python has no trackio (created once by
 conda create -n Trackio_Interface python=3.13 && conda activate Trackio_Interface && pip install trackio==0.45.1).
 
 What it does:
-    1. reads the result.json of every training in experiments/ (only what changed since the last time) and writes the
-       chosen curves into experiments/trackio/, one Trackio project per experimentation, one run per training version:
-       learning, episode and performance for every reinforcement learning (curves()), then the sections of the
-       repository's own configurations/monitoring_curves.py when it has one (a variable monitoring_curves: curve name
-       -> function of a Tune result giving a number or None; plain python, run here without the repository's packages);
-    2. starts the Trackio dashboard and opens it, light theme: each experimentation is a project, picked at the top of
-       the page (or the one given). Ctrl+C stops it.
+    1. reads the result.json of every training in experiments/ (only what changed since the last time) and writes its
+       curves into experiments/trackio/: one Trackio project for the whole folder, one run per training version, named
+       by its path in experiments/ (<experimentation>/<training>/version_N);
+    2. starts the Trackio dashboard and opens it: every training on each curve, ticked or not in the list of runs.
+       Ctrl+C stops it.
+
+The curves:
+    - those of every reinforcement learning (common_curves()): sections learning, episode and performance;
+    - those of the project, when it has a monitoring/curves.py: a variable curves, curve name -> function of a training
+      iteration's result (a line of result.json) giving a number or None. The part of a name before "/" is its section
+      of the page. Plain python: it runs here, without the project's packages.
 """
 
 import hashlib
@@ -30,8 +32,11 @@ from pathlib import Path
 
 ENVIRONMENT = 'Trackio_Interface'
 EXPERIMENTS = Path('experiments')
+PROJECT_CURVES = Path('monitoring') / 'curves.py'
 STORE = EXPERIMENTS / 'trackio'
 STATE_FILE = STORE / 'imported.json'
+# How the trainings are laid out in Trackio: changed, everything is read again (with the curves' definition).
+LAYOUT = 'one project per folder, one run per training version named by its path in experiments/'
 
 
 def _python_with_trackio() -> str:
@@ -61,8 +66,7 @@ except ImportError:
 
 def _policy_metrics(result: dict) -> dict:
     """The learner metrics of the (first) policy."""
-    learners = result.get('learners', {})
-    for name, values in learners.items():
+    for name, values in result.get('learners', {}).items():
         if name != '__all_modules__' and isinstance(values, dict):
             return values
     return {}
@@ -72,8 +76,8 @@ def _number(value) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
-def curves(result: dict) -> dict:
-    """The curves of every reinforcement learning, from a Tune result, by section ('learning/entropy')."""
+def common_curves(result: dict) -> dict:
+    """The curves of every reinforcement learning, from a training iteration's result, by section ('learning/entropy')."""
     policy = _policy_metrics(result)
     runners = result.get('env_runners', {})
     seconds = _number(result.get('time_this_iter_s'))
@@ -92,18 +96,17 @@ def curves(result: dict) -> dict:
     return {key: number for key, value in chosen.items() if (number := _number(value)) is not None}
 
 
-def repository_curves() -> dict:
-    """configurations/monitoring_curves.py of the repository (curve name -> function of a result), if it has one."""
-    path = Path('configurations') / 'monitoring_curves.py'
-    if not path.exists():
+def project_curves() -> dict:
+    """The project's monitoring/curves.py (curve name -> function of a result), if it has one."""
+    if not PROJECT_CURVES.exists():
         return {}
     namespace: dict = {}
-    exec(compile(path.read_text(), str(path), 'exec'), namespace)
-    return namespace['monitoring_curves']
+    exec(compile(PROJECT_CURVES.read_text(), str(PROJECT_CURVES), 'exec'), namespace)
+    return namespace['curves']
 
 
 def all_curves(result: dict, extra: dict) -> dict:
-    chosen = curves(result)
+    chosen = common_curves(result)
     for name, function in extra.items():
         number = _number(function(result))
         if number is not None:
@@ -112,18 +115,15 @@ def all_curves(result: dict, extra: dict) -> dict:
 
 
 def trainings() -> list[Path]:
-    """Every training version of experiments/: experiments/<experimentation>/reinforcement_learning/<training>/version_N,
-    curriculum stages included."""
+    """Every training version of experiments/ (a folder version_N holding a trial's result.json), curriculum stages
+    included."""
     return sorted({result.parent.parent for result in EXPERIMENTS.rglob('result.json') if result.parent.parent.name.startswith('version_')})
 
 
-def names(version: Path) -> tuple[str, str]:
-    """(project, run) of a training version; a curriculum stage's run carries its curriculum version."""
-    project = version.parents[2].name
-    run = f'{version.parent.name}/{version.name}'
-    if version.parents[3].name.startswith('version_'):
-        run = f'{version.parents[3].name}/{run}'
-    return project, run
+def run_name(version: Path) -> str:
+    """A training version's path in experiments/, without the reinforcement_learning folders:
+    combined_arms_self_play_ppo/base/version_4."""
+    return '/'.join(part for part in version.relative_to(EXPERIMENTS).parts if part != 'reinforcement_learning')
 
 
 def results(version: Path, after: int) -> list[dict]:
@@ -140,30 +140,28 @@ def results(version: Path, after: int) -> list[dict]:
     return [by_iteration[iteration] for iteration in sorted(by_iteration)]
 
 
-def synchronize() -> dict:
-    """Writes what changed into Trackio; returns the state: version -> size of its result files, last iteration, project,
-    time of its last result."""
+def synchronize(project: str) -> list[str]:
+    """Writes into Trackio what changed in experiments/; returns the runs."""
     from trackio.sqlite_storage import SQLiteStorage
 
-    extra = repository_curves()
-    # The curves' definition (this file's and the repository's): changed, everything is read again.
-    repository_file = Path('configurations') / 'monitoring_curves.py'
+    extra = project_curves()
     definition = hashlib.sha256(
-        (inspect.getsource(curves) + (repository_file.read_text() if repository_file.exists() else '')).encode()
+        (LAYOUT + inspect.getsource(common_curves) + (PROJECT_CURVES.read_text() if PROJECT_CURVES.exists() else '')).encode()
     ).hexdigest()
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
     if state.get('definition') != definition:
         shutil.rmtree(STORE, ignore_errors=True)
         state = {}
-    trainings_state = state.setdefault('trainings', {})
     state['definition'] = definition
+    known_trainings = state.setdefault('trainings', {})
+    runs = []
     for version in trainings():
-        key = str(version.resolve())
+        run = run_name(version)
+        runs.append(run)
         size = sum(path.stat().st_size for path in version.glob('*/result.json'))
-        known = trainings_state.get(key, {})
+        known = known_trainings.get(run, {})
         if known.get('size') == size:
             continue
-        project, run = names(version)
         new = results(version, known.get('iteration', 0))
         if new:
             SQLiteStorage.bulk_log(
@@ -173,16 +171,11 @@ def synchronize() -> dict:
                 steps=[int(result['training_iteration']) for result in new],
                 timestamps=[datetime.fromtimestamp(result.get('timestamp', 0), timezone.utc).isoformat() for result in new],
             )
-            print(f'{project} {run}: {len(new)} iterations added', flush=True)
-        trainings_state[key] = {
-            'size': size,
-            'iteration': new[-1]['training_iteration'] if new else known.get('iteration', 0),
-            'project': project,
-            'time': new[-1].get('timestamp', 0) if new else known.get('time', 0),
-        }
+            print(f'{run}: {len(new)} iterations added', flush=True)
+        known_trainings[run] = {'size': size, 'iteration': new[-1]['training_iteration'] if new else known.get('iteration', 0)}
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         STATE_FILE.write_text(json.dumps(state, indent=1))
-    return trainings_state
+    return runs
 
 
 if __name__ == '__main__':
@@ -190,22 +183,19 @@ if __name__ == '__main__':
     import time
     import webbrowser
 
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('experimentation', nargs='?', help='The experimentation to open the page on (default: the page lets you pick one)')
-    arguments = parser.parse_args()
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     os.environ.setdefault('DISPLAY', ':0')
     if not EXPERIMENTS.is_dir():
-        raise SystemExit(f'No experiments/ in {Path.cwd()}: run it from the repository whose trainings to show')
+        raise SystemExit(f'No experiments/ in {Path.cwd()}: run it from the folder of the project whose trainings to show')
 
-    state = synchronize()
-    projects = {entry['project'] for entry in state.values()}
-    print(f'Experimentations: {", ".join(sorted(projects))}', flush=True)
-    project = arguments.experimentation
-    if project is not None and project not in projects:
-        raise SystemExit(f'No experimentation {project!r}; there are: {", ".join(sorted(projects))}')
+    project = Path.cwd().name
+    runs = synchronize(project)
+    if not runs:
+        raise SystemExit('No training in experiments/')
+    print(f'{project}: {len(runs)} trainings\n  ' + '\n  '.join(runs), flush=True)
 
     server, local_url, _, _ = trackio.show(project=project, open_browser=False, block_thread=False)
-    page = local_url.rstrip('/') + '/?' + (f'project={project}&' if project else '') + '__theme=light'
+    page = local_url.rstrip('/') + f'/?project={project}&__theme=light'
     webbrowser.open_new(page)
     print(f'\n{page}\nCtrl+C to stop.', flush=True)
     try:
@@ -213,4 +203,6 @@ if __name__ == '__main__':
             time.sleep(1)
     except KeyboardInterrupt:
         server.close(verbose=False)
-        print('\nStopped.')
+        print('\nStopped.', flush=True)
+        # Without waiting for Trackio's threads, whose teardown at the interpreter's exit can crash (core dumped).
+        os._exit(0)
