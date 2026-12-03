@@ -131,6 +131,30 @@ def build_algorithm_configuration(
 
             algorithm_configuration.learners(learner_class=GroupCriticLearner)
 
+    if isinstance(algorithm_configuration, APPOConfig):
+        algorithm_configuration.training(
+            minibatch_size=reinforcement_learning_configuration.minibatch_size,
+            clip_param=reinforcement_learning_configuration.clip_policy_parameter,
+            entropy_coeff=reinforcement_learning_configuration.entropy_coefficient,
+            use_kl_loss=reinforcement_learning_configuration.use_kullback_leibler_loss,
+            kl_coeff=reinforcement_learning_configuration.kullback_leibler_coefficient,
+            kl_target=reinforcement_learning_configuration.kullback_leibler_target,
+            vf_loss_coeff=reinforcement_learning_configuration.value_function_loss_coefficient,
+            tau=reinforcement_learning_configuration.tau,
+            target_network_update_freq=reinforcement_learning_configuration.target_network_update_frequency,
+            vtrace_clip_rho_threshold=reinforcement_learning_configuration.vtrace_clip_rho_threshold,
+            vtrace_clip_pg_rho_threshold=reinforcement_learning_configuration.vtrace_clip_policy_gradient_rho_threshold,
+            use_circular_buffer=reinforcement_learning_configuration.use_circular_buffer,
+            circular_buffer_num_batches=reinforcement_learning_configuration.circular_buffer_number_batches,
+            circular_buffer_iterations_per_batch=reinforcement_learning_configuration.circular_buffer_iterations_per_batch,
+            broadcast_interval=reinforcement_learning_configuration.broadcast_interval,
+        )
+        algorithm_configuration.learners(
+            num_aggregator_actors_per_learner=reinforcement_learning_configuration.number_aggregator_actors_per_learner,
+        )
+        if reinforcement_learning_configuration.group_critic:
+            _use_group_critic_with_appo(algorithm_configuration, reinforcement_learning_configuration)
+
     if isinstance(algorithm_configuration, DQNConfig):
         algorithm_configuration.training(
             replay_buffer_config=reinforcement_learning_configuration.replay_buffer_configuration,
@@ -203,3 +227,45 @@ def build_algorithm_configuration(
     )
 
     return algorithm, algorithm_configuration
+
+
+def _learner_connectors_with_group_trajectories(user_learner_connector, input_observation_space, input_action_space):
+    """The configuration's learner connectors, then GroupTrajectoryColumns (APPO with a critic per group)."""
+    from maxalaar_reinforcement_learning.group_critic.group_trajectory_columns import GroupTrajectoryColumns
+
+    connectors = []
+    if user_learner_connector is not None:
+        made = user_learner_connector(input_observation_space, input_action_space)
+        connectors = list(made) if isinstance(made, (list, tuple)) else [made]
+    return connectors + [GroupTrajectoryColumns()]
+
+
+def _use_group_critic_with_appo(algorithm_configuration: APPOConfig, reinforcement_learning_configuration) -> None:
+    """APPO with a critic per group (group_critic/group_critic_appo_learner.py): its learner, the trajectory columns in
+    the learner pipeline (custom connectors run in the aggregator actors too, after APPO's AddOneTsToEpisodesAndTruncate)
+    and the batches whole."""
+    from functools import partial
+
+    from maxalaar_reinforcement_learning.group_critic.group_critic_appo_learner import (
+        GROUP_IMPORTANCE_RATIOS,
+        GroupCriticAPPOLearner,
+    )
+
+    if algorithm_configuration.minibatch_size is not None:
+        raise ValueError("APPO with group_critic: the loss needs whole batches, minibatch_size must be None")
+    if reinforcement_learning_configuration.group_importance_ratio not in GROUP_IMPORTANCE_RATIOS:
+        raise ValueError(f"group_importance_ratio: one of {GROUP_IMPORTANCE_RATIOS}")
+    user_learner_connector = reinforcement_learning_configuration.learner_connector
+    algorithm_configuration.training(
+        learner_connector=partial(
+            _learner_connectors_with_group_trajectories,
+            None if user_learner_connector is NotProvided else user_learner_connector,
+        ),
+    )
+    algorithm_configuration.learners(
+        learner_class=GroupCriticAPPOLearner,
+        learner_config_dict={
+            **algorithm_configuration.learner_config_dict,
+            "group_importance_ratio": reinforcement_learning_configuration.group_importance_ratio,
+        },
+    )
