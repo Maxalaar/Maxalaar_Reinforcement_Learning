@@ -329,7 +329,6 @@ def rl_module_to_ncnn(rl_module: RLModule, policy_name: str, ncnn_path: Path, fi
     print('Export policy to ncnn: ' + policy_name)
     # pip pnnx is CPU only.
     rl_module = copy.deepcopy(rl_module).cpu()
-    rl_module.device = torch.device('cpu')
 
     input_names, args = dummy_inputs(rl_module, batch_size=1)
     is_stateful = len(args) > 1

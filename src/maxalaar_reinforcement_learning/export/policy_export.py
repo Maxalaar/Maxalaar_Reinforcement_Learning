@@ -178,9 +178,6 @@ def export_policy(module: RLModule, directory: Path, information: Optional[dict]
     if module.is_stateful():
         raise ValueError(f'{type(module).__qualname__}: the export of a recurrent policy is not supported')
     module = module.cpu().eval()
-    # The architectures of this package keep the device their inputs go to (DensePPO: CUDA when there is a GPU).
-    if isinstance(getattr(module, 'device', None), torch.device):
-        module.device = torch.device('cpu')
     space = module.observation_space
     paths = observation_paths(space)
     network = _ActionDistributionInputs(module, paths).eval()

@@ -28,9 +28,14 @@ class TransformerPPO(TorchRLModule, ValueFunctionAPI):
             framework='torch',
         )
 
+    @property
+    def device(self) -> torch.device:
+        """Where the weights are now (RLlib may move them after setup: a restored local env runner's are on CPU)."""
+        return next(self.parameters()).device
+
     @override(TorchRLModule)
     def setup(self):
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.activation_function_class = self.model_config.get('activation_function_class', nn.ReLU)
 
         self.number_heads = self.model_config.get('number_heads', 1)
@@ -68,7 +73,7 @@ class TransformerPPO(TorchRLModule, ValueFunctionAPI):
             activation_function_class=self.activation_function_class,
         )
 
-        self.to(self.device)
+        self.to(device)
         if not is_env_runner_process():
             print(self)
 

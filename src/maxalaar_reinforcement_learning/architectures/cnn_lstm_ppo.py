@@ -24,8 +24,13 @@ from ray.rllib.utils.annotations import override
 # ],
 
 class CnnLstmPPO(TorchRLModule, ValueFunctionAPI):
+    @property
+    def device(self) -> torch.device:
+        """Where the weights are now (RLlib may move them after setup: a restored local env runner's are on CPU)."""
+        return next(self.parameters()).device
+
     def setup(self):
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.activation_function_class = self.model_config.get('activation_function_class', nn.ReLU)
         self.channel_last = self.model_config.get('channel_last', False)
 
@@ -66,13 +71,13 @@ class CnnLstmPPO(TorchRLModule, ValueFunctionAPI):
             output_dimension=self.configuration_post_cnn[-1],
             activation_function_class=self.activation_function_class,
             dropout=False,
-        ).to(self.device)
+        ).to(device)
 
         self.lstm = nn.LSTM(
             input_size=self.configuration_post_cnn[-1],
             hidden_size=self.lstm_cell_size,
             batch_first=True,
-        ).to(self.device)
+        ).to(device)
 
         # Create dense layers for actor and critic
         self.actor_layers = create_dense_architecture(
@@ -90,7 +95,7 @@ class CnnLstmPPO(TorchRLModule, ValueFunctionAPI):
             dropout=False,
         )
 
-        self.to(self.device)
+        self.to(device)
         if not is_env_runner_process():
             print(self)
 

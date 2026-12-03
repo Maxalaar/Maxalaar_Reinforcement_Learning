@@ -72,11 +72,8 @@ def test_training_resumes_from_a_checkpoint(tmp_path: Path):
     assert result["training_iteration"] == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Known bug, already in the thesis repository with Ray 2.48: after a restore, DensePPO evaluated on the "
-    "local environment runner (evaluation_num_environment_runners = 0) gets inputs on the GPU and weights on the CPU.",
-)
+# After a restore, the local runner's weights are on the CPU: the module puts its inputs where its weights are
+# (its device property), not on a device chosen at setup (inputs on the GPU, weights on the CPU until 2026-12-03).
 def test_dense_ppo_resumes_with_evaluation_on_the_local_runner(tmp_path: Path):
     configuration = small_configuration("restore_local_evaluation_test")
     configuration.reinforcement_learning_configuration.evaluation_num_environment_runners = 0

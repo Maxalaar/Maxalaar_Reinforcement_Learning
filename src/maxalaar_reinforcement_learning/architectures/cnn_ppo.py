@@ -23,8 +23,13 @@ from maxalaar_reinforcement_learning.training.is_env_runner_process import is_en
 
 
 class CnnPPO(TorchRLModule, ValueFunctionAPI):
+    @property
+    def device(self) -> torch.device:
+        """Where the weights are now (RLlib may move them after setup: a restored local env runner's are on CPU)."""
+        return next(self.parameters()).device
+
     def setup(self):
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.activation_function_class = self.model_config.get("activation_function_class", nn.ReLU)
         self.configuration_layer_normalizations = self.model_config.get("configuration_layer_normalizations", None)
         self.dropout = self.model_config.get("dropout", False)
@@ -99,7 +104,7 @@ class CnnPPO(TorchRLModule, ValueFunctionAPI):
             dropout=self.dropout,
         )
 
-        self.to(self.device)
+        self.to(device)
         if not is_env_runner_process():
             print(self)
 

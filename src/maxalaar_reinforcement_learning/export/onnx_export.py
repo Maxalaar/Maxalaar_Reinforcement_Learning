@@ -59,7 +59,6 @@ def verify_onnx_export(onnx_file_path: Path, rl_module: RLModule, batch_size: in
 def rl_module_to_onnx(rl_module: RLModule, policy_name: str, onnx_path: Path, file_stem: Optional[str] = None) -> List[Path]:
     """The deterministic action is decoded inside the graph, batch axis dynamic."""
     print('Export policy to ONNX: ' + policy_name)
-    rl_module.device = next(rl_module.parameters()).device
 
     input_names, args = dummy_inputs(rl_module, batch_size=32)
     is_stateful = len(args) > 1
