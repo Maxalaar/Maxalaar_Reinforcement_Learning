@@ -48,6 +48,10 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   member (critic_observation), out of the agents' observations: the connector builds a table of them per update
   (critic_tables) and each row's index (critic_index), and the value loss runs the critic on the table's rows the
   minibatch refers to. The module then needs the critic's observation space apart (its model_config).
+  configuration.group_observation_key_spaces: keys the environment leaves out of the agents' observations, in the
+  critic's input only; put back for the policy (AddGroupObservationKeys, then GroupCriticLearner from the table).
+  With APPO (GroupCriticAPPOLearner: V-trace once per group, group_importance_ratio) the critic reads the agents'
+  observations: no critic_observation in the infos, and group_observation_key_spaces is refused.
 
 ## Known issues / follow-ups
 - DensePPO + restore + evaluation on the local env runner: device mismatch (pre-existing with Ray 2.48); xfail test.

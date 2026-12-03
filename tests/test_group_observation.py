@@ -102,3 +102,20 @@ def test_the_learner_takes_the_missing_keys_from_the_critic_table():
     observation = batch["policy"][Columns.OBS]
     assert np.allclose(observation["map"].numpy(), [[0.7, 0.7], [0.5, 0.5], [0.5, 0.5], [-0.5, -0.5]])
     assert np.allclose(observation["own"].numpy(), [[0.1], [0.2], [0.3], [0.4]])  # the row's own, kept
+
+
+def test_appo_refuses_the_keys_once_per_group():
+    # GroupCriticAPPOLearner has no critic table to take them from.
+    from maxalaar_reinforcement_learning.configuration.experimentation_configuration import (
+        ExperimentationConfiguration,
+    )
+    from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
+
+    configuration = ExperimentationConfiguration(experimentation_name="appo_test", environment_name="CartPoleRllib")
+    reinforcement_learning = configuration.reinforcement_learning_configuration
+    reinforcement_learning.algorithm_name = "APPO"
+    reinforcement_learning.minibatch_size = None
+    reinforcement_learning.group_critic = True
+    reinforcement_learning.group_observation_key_spaces = {"map": MAP_SPACE}
+    with pytest.raises(ValueError, match="PPO only"):
+        build_algorithm_configuration(configuration)

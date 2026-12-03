@@ -184,6 +184,10 @@ def build_algorithm_configuration(
     if group_observation_key_spaces:
         if not reinforcement_learning_configuration.group_critic:
             raise ValueError('group_observation_key_spaces needs group_critic (the learner fills them from its table)')
+        if isinstance(algorithm_configuration, APPOConfig):
+            # GroupCriticAPPOLearner has no critic table (the critic reads the agents' observations): nothing would
+            # put the keys back for the policy when it learns.
+            raise ValueError('group_observation_key_spaces: PPO only, APPO with group_critic has no critic table')
         if reinforcement_learning_configuration.flatten_observations:
             raise ValueError('group_observation_key_spaces needs Dict observations: not flatten_observations')
         from maxalaar_reinforcement_learning.group_critic.group_observation import AddGroupObservationKeys
