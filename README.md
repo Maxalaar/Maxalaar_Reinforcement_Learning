@@ -70,7 +70,7 @@ src/maxalaar_reinforcement_learning/
 ├── neural_network/    building blocks and network visualizer
 └── utilities/         Ray initialisation, versions of runs, saving
 scripts/               the programs above
-configurations/        experiments: cart_pole, cubeball
+configurations/        experiments: cart_pole
 cluster/criann/        CRIANN submission scripts (not yet run from this project, see its README)
 tests/                 end-to-end checks on CartPole (they start Ray and train, about a minute)
 ```

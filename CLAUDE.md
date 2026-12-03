@@ -55,7 +55,7 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 
 ## Known issues / follow-ups
 - DensePPO + restore + evaluation on the local env runner: device mismatch (pre-existing with Ray 2.48); xfail test.
-- Machine profiles (resources separate from experiments) not done yet; only cart_pole and cubeball configurations
+- Machine profiles (resources separate from experiments) not done yet; only the cart_pole configurations
   were migrated; cluster/criann scripts updated but not run.
 - Lint is limited to real errors (pyproject [tool.ruff.lint]) because the code comes as is from the thesis.
 - environments/slime_volley/play.py uses LatentSpace2DVisualizer, defined nowhere (already broken in the thesis).

@@ -137,6 +137,4 @@ def test_experiment_configurations_load(path: Path):
     from maxalaar_reinforcement_learning.configuration.curriculum_configuration import CurriculumConfiguration
     from maxalaar_reinforcement_learning.utilities.save.get_configuration_class import get_configuration_class
 
-    if "cubeball" in path.parts:
-        pytest.importorskip("cubeball")
     assert isinstance(get_configuration_class(str(path)), (ExperimentationConfiguration, CurriculumConfiguration))
