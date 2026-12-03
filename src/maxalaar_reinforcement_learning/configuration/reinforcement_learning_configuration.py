@@ -51,14 +51,33 @@ class ReinforcementLearningConfiguration:
         # With a number of agents that varies (agents that die), only 'agent_steps' with batch_mode
         # 'truncate_episodes' gives batches of a fixed size (to a step of every agent per env runner).
         self.count_steps_by: str | _NotProvided = NotProvided
-        # PPO only: a critic per group of agents (group_critic/): the advantages and the value loss per group and time
-        # step, for agents sharing their reward. Each agent's infos must give its group and the time step
-        # (GROUP_INFORMATION_KEY, TIME_INFORMATION_KEY), and the critic's input must be the same for every member.
+        # PPO and APPO: a critic per group of agents (group_critic/): the advantages (PPO) or V-trace (APPO) and the value
+        # loss per group and time step, for agents sharing their reward. Each agent's infos must give its group and the
+        # time step (GROUP_INFORMATION_KEY, TIME_INFORMATION_KEY), and the critic's input must be the same for every
+        # member. With APPO, the critic reads the agents' observations (not CRITIC_OBSERVATION_INFORMATION_KEY), and the
+        # batches are not cut into minibatches (minibatch_size None).
         self.group_critic: bool = False
+        # APPO with group_critic: a group's importance ratio, 'product' (of its acting members' ratios: its joint
+        # action's) or 'geometric_mean' (group_critic_appo_learner.py).
+        self.group_importance_ratio: str = 'product'
 
-        # DQN only
+        # DQN and APPO
         self.tau: float | _NotProvided = NotProvided
         self.target_network_update_frequency: int | _NotProvided = NotProvided
+
+        # APPO only (with clip_policy_parameter, entropy_coefficient, the Kullback-Leibler ones,
+        # value_function_loss_coefficient, minibatch_size, tau and target_network_update_frequency)
+        self.vtrace_clip_rho_threshold: float | _NotProvided = NotProvided
+        self.vtrace_clip_policy_gradient_rho_threshold: float | _NotProvided = NotProvided
+        self.use_circular_buffer: bool | _NotProvided = NotProvided
+        self.circular_buffer_number_batches: int | _NotProvided = NotProvided
+        self.circular_buffer_iterations_per_batch: int | _NotProvided = NotProvided
+        self.broadcast_interval: int | _NotProvided = NotProvided
+        # Processes that turn the env runners' episodes into train batches, apart from the learner (RLlib's
+        # AggregatorActor); 0: the learner does it.
+        self.number_aggregator_actors_per_learner: int | _NotProvided = NotProvided
+
+        # DQN only
         self.training_intensity: int | _NotProvided = NotProvided
         self.replay_buffer_configuration: dict | _NotProvided = NotProvided
         self.epsilon: LearningRateOrSchedule | _NotProvided = NotProvided
