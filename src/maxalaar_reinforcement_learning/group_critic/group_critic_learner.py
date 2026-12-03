@@ -1,11 +1,12 @@
-"""PPO with a critic per group of agents (group_advantage_estimation.py).
+"""PPO with a critic per group of agents (group_critic_table.py, group_advantage_estimation.py).
 
 RLlib's PPOTorchLearner, with these changes:
-    - its learner pipeline computes the advantages with GroupAdvantageEstimation in place of GeneralAdvantageEstimation;
+    - its learner pipeline computes the advantages with GroupAdvantageEstimation in place of GeneralAdvantageEstimation
+      (GroupCriticTable runs before, put there by group_critic_algorithms.py);
+    - the critic runs on the entries of the critic table the minibatch refers to (CRITIC_INDEX_COLUMN), once per group
+      and time step, not on the agents' rows;
     - the value loss is a mean weighted by WEIGHT_COLUMN, 1 / (members acting at that time step): a time step of a group
-      counts once, however many of its agents act then (an unweighted mean would count it once per agent).
-    - when the environment gives the critic's input in the infos, once per group and time step, the critic runs on the
-      rows of that table the minibatch refers to (CRITIC_INDEX_COLUMN), not on the agents' rows;
+      counts once, however many of its agents act then (an unweighted mean would count it once per agent);
     - the observation keys the module expects and the agents' rows lack (left out by the environment, once per group
       in the critic's input: group_observation.py) are taken from that table before the forward pass.
 The policy loss, the entropy and the KL are RLlib's.
@@ -28,20 +29,18 @@ from ray.rllib.utils.framework import try_import_torch
 from ray.rllib.utils.torch_utils import explained_variance
 from ray.rllib.utils.typing import ModuleID, TensorType
 
-from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import (
+from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import GroupAdvantageEstimation
+from maxalaar_reinforcement_learning.group_critic.group_critic_table import (
     CRITIC_INDEX_COLUMN,
     WEIGHT_COLUMN,
-    GroupAdvantageEstimation,
+    completed_observation,
+    select_rows,
 )
 
 torch, _ = try_import_torch()
 
-
-def _select(value, indices):
-    """Rows ``indices`` of a (nested) batch column."""
-    if isinstance(value, dict):
-        return {key: _select(leaf, indices) for key, leaf in value.items()}
-    return value[indices]
+# learner_config_dict entries (build_algorithm_configuration: ReinforcementLearningConfiguration's), PPO's and APPO's.
+STANDARDIZE_ADVANTAGES_KEY = "group_critic_standardize_advantages"
 
 
 class GroupCriticLearner(PPOTorchLearner):
@@ -50,7 +49,9 @@ class GroupCriticLearner(PPOTorchLearner):
         if self._learner_connector is not None and self.config.add_default_connectors_to_learner_pipeline:
             self._learner_connector.remove(GeneralAdvantageEstimation)
             self._group_advantage_estimation = GroupAdvantageEstimation(
-                gamma=self.config.gamma, lambda_=self.config.lambda_
+                gamma=self.config.gamma,
+                lambda_=self.config.lambda_,
+                standardize_advantages=self.config.learner_config_dict.get(STANDARDIZE_ADVANTAGES_KEY, True),
             )
             self._learner_connector.append(self._group_advantage_estimation)
 
@@ -59,30 +60,24 @@ class GroupCriticLearner(PPOTorchLearner):
         return super()._uncompiled_update(batch, **kwargs)
 
     def _add_group_observation_keys(self, batch: Dict) -> None:
-        """Each row's observation completed with the keys the module expects and the row lacks, from the critic table
-        (its group and time step; the artificial rows, -1, get row 0's: their loss is masked)."""
+        """Each row's observation completed with the keys the module expects and the row lacks, from the critic table."""
         for module_id, module_batch in batch.items():
             if CRITIC_INDEX_COLUMN not in module_batch or module_id not in self._group_advantage_estimation.critic_tables:
                 continue
-            observation = module_batch[Columns.OBS]
-            space = self.module[module_id].unwrapped().observation_space
-            missing = [key for key in getattr(space, 'spaces', {}) if key not in observation]
-            if not missing:
-                continue
-            table = self._group_advantage_estimation.critic_tables[module_id][Columns.OBS]
-            indices = module_batch[CRITIC_INDEX_COLUMN].long().clamp(min=0)
-            module_batch[Columns.OBS] = {**observation, **{key: _select(table[key], indices) for key in missing}}
+            module_batch[Columns.OBS] = completed_observation(
+                module_batch[Columns.OBS],
+                self._group_advantage_estimation.critic_tables[module_id][Columns.OBS],
+                module_batch[CRITIC_INDEX_COLUMN],
+                self.module[module_id].unwrapped().observation_space,
+            )
 
-    def _values(self, module_id: ModuleID, module, batch: Dict[str, Any], fwd_out) -> TensorType:
-        """The critic's value of each row: from the critic table when the inputs came from the infos (the critic runs
-        once per group and time step of the minibatch), else from the rows."""
-        if CRITIC_INDEX_COLUMN not in batch:
-            return module.compute_values(batch, embeddings=fwd_out.get(Columns.EMBEDDINGS))
+    def _values(self, module_id: ModuleID, module, batch: Dict[str, Any]) -> TensorType:
+        """The critic's value of each row, from the critic table: the critic runs once per entry of the minibatch."""
         table = self._group_advantage_estimation.critic_tables[module_id]
         indices = batch[CRITIC_INDEX_COLUMN].long()
         used, position = torch.unique(indices.clamp(min=0), return_inverse=True)
-        # Artificial rows (-1) get the value of row 0: their weight is 0.
-        return module.compute_values(_select(table, used))[position]
+        # Artificial rows (-1) get the value of entry 0: their weight is 0.
+        return module.compute_values(select_rows(table, used)).reshape(-1)[position]
 
     def compute_loss_for_module(
         self,
@@ -116,7 +111,7 @@ class GroupCriticLearner(PPOTorchLearner):
         )
 
         # The value loss, each time step of a group counted once.
-        values = self._values(module_id, module, batch, fwd_out)
+        values = self._values(module_id, module, batch)
         value_loss = torch.pow(values - batch[Postprocessing.VALUE_TARGETS], 2.0)
         value_loss_clipped = torch.clamp(value_loss, 0, config.vf_clip_param)
         weights = batch[WEIGHT_COLUMN]

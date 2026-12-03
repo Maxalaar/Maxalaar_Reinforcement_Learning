@@ -51,12 +51,14 @@ class ReinforcementLearningConfiguration:
         # With a number of agents that varies (agents that die), only 'agent_steps' with batch_mode
         # 'truncate_episodes' gives batches of a fixed size (to a step of every agent per env runner).
         self.count_steps_by: str | _NotProvided = NotProvided
-        # PPO and APPO: a critic per group of agents (group_critic/): the advantages (PPO) or V-trace (APPO) and the value
-        # loss per group and time step, for agents sharing their reward. Each agent's infos must give its group and the
-        # time step (GROUP_INFORMATION_KEY, TIME_INFORMATION_KEY), and the critic's input must be the same for every
-        # member. With APPO, the critic reads the agents' observations (not CRITIC_OBSERVATION_INFORMATION_KEY), and the
-        # batches are not cut into minibatches (minibatch_size None).
+        # PPO and APPO: a critic per group of agents (group_critic/, one pipeline for both): the advantages (GAE for PPO,
+        # V-trace for APPO) and the value loss per group and time step, for agents sharing their reward. Each agent's
+        # infos must give its group and the time step (GROUP_INFORMATION_KEY, TIME_INFORMATION_KEY); the critic's input
+        # is the same for every member, in their observations or once per group in the infos
+        # (CRITIC_OBSERVATION_INFORMATION_KEY). With APPO, the batches are not cut into minibatches (minibatch_size None).
         self.group_critic: bool = False
+        # The group advantages standardized over the rows of action (mean 0, standard deviation 1), PPO's and APPO's.
+        self.group_critic_standardize_advantages: bool = True
         # With group_critic and the critic's input in the infos: the observation keys the environment leaves out of its
         # agents' observations, once per group in the critic's input (group_critic/group_observation.py), and their
         # spaces. The policy still reads them: put back when it acts, taken from the critic table when it learns.

@@ -1,14 +1,15 @@
 """Observation keys shared by a group, stored once per group and time step instead of in every member's observation.
 
-With a critic per group whose input comes from the infos (group_advantage_estimation.py,
+With a critic per group whose input comes from the infos (group_critic_table.py,
 CRITIC_OBSERVATION_INFORMATION_KEY), the environment can also leave out of its agents' observations the keys every
 member of a group sees alike (a map of what the group sees, say), since the critic's input of the group holds them.
 RLlib then stores them once per group and time step, not once per agent. The policy still reads them:
 
     - when it acts (env runners): AddGroupObservationKeys, first in the env-to-module pipeline, puts back in the
       observation of each agent about to act the keys of its group's latest critic input;
-    - when it learns: GroupCriticLearner fills the keys the module expects and the batch lacks from the critic table of
-      the batch (CRITIC_INDEX_COLUMN gives each row its group and time step).
+    - when it learns: the learners, PPO's and APPO's alike, fill the keys the module expects and the batch lacks from
+      the critic table of the batch (completed_observation; CRITIC_INDEX_COLUMN gives each row its group and time
+      step).
 
 The module's observation space has the keys (this connector's output space): it is built, and exported, as if the
 environment had given them.
@@ -24,7 +25,7 @@ from ray.rllib.core.rl_module.rl_module import RLModule
 from ray.rllib.env.multi_agent_episode import MultiAgentEpisode
 from ray.rllib.utils.typing import EpisodeType
 
-from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import (
+from maxalaar_reinforcement_learning.group_critic.group_critic_table import (
     CRITIC_OBSERVATION_INFORMATION_KEY,
     GROUP_INFORMATION_KEY,
     TIME_INFORMATION_KEY,

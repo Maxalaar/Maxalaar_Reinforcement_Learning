@@ -1,26 +1,43 @@
-"""A critic per group of agents: the advantages, value targets and weights of GroupAdvantageEstimation, on RLlib's own
-multi-agent episodes extended as PPO's learner pipeline extends them."""
+"""A critic per group of agents with PPO: the advantages, value targets and weights of GroupCriticTable then
+GroupAdvantageEstimation, on RLlib's own multi-agent episodes extended as PPO's learner pipeline extends them."""
 
 import numpy as np
 import pytest
 import torch
+import tree
 from ray.rllib.core.columns import Columns
 from ray.rllib.core.rl_module.apis.value_function_api import ValueFunctionAPI
 from ray.rllib.env.multi_agent_episode import MultiAgentEpisode
 from ray.rllib.evaluation.postprocessing import Postprocessing
 from ray.rllib.utils.postprocessing.episodes import add_one_ts_to_episodes_and_truncate
 
-from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import (
+from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import GroupAdvantageEstimation
+from maxalaar_reinforcement_learning.group_critic.group_critic_table import (
     CRITIC_INDEX_COLUMN,
     CRITIC_OBSERVATION_INFORMATION_KEY,
     GROUP_INFORMATION_KEY,
+    TABLE_COLUMNS,
     TIME_INFORMATION_KEY,
     WEIGHT_COLUMN,
-    GroupAdvantageEstimation,
-    group_advantages,
+    GroupCriticTable,
 )
+from maxalaar_reinforcement_learning.group_critic.group_estimators import group_gae
 
 GAMMA, LAMBDA = 0.9, 0.8
+
+
+def group_advantages(
+    values: np.ndarray, rewards: np.ndarray, bootstrap_value: float, gamma: float, lambda_: float
+) -> np.ndarray:
+    """GAE of one trajectory, written plainly: ``values`` and ``rewards`` of its steps, then the value after its last."""
+    advantages = np.zeros(len(values), dtype=np.float32)
+    following_value, following_advantage = bootstrap_value, 0.0
+    for step in reversed(range(len(values))):
+        delta = rewards[step] + gamma * following_value - values[step]
+        following_advantage = delta + gamma * lambda_ * following_advantage
+        advantages[step] = following_advantage
+        following_value = values[step]
+    return advantages
 
 
 class ValueInObservation(ValueFunctionAPI):
@@ -42,6 +59,25 @@ def test_group_advantages_are_generalized_advantage_estimation():
         deltas[2],
     ]
     assert np.allclose(group_advantages(values, rewards, 0.2, GAMMA, LAMBDA), expected)
+
+
+def test_group_gae_is_each_trajectorys_own_and_ignores_the_padding():
+    generator = torch.Generator().manual_seed(0)
+    rewards, values = torch.randn(5, 3, generator=generator), torch.randn(5, 3, generator=generator)
+    bootstrap_values, lengths = torch.randn(3, generator=generator), torch.tensor([5, 2, 4])
+    advantages = group_gae(
+        rewards=rewards, values=values, bootstrap_values=bootstrap_values, lengths=lengths, gamma=GAMMA, lambda_=LAMBDA
+    )
+    for trajectory, length in enumerate(lengths.tolist()):
+        expected = group_advantages(
+            values[:length, trajectory].numpy(),
+            rewards[:length, trajectory].numpy(),
+            float(bootstrap_values[trajectory]),
+            GAMMA,
+            LAMBDA,
+        )
+        assert np.allclose(advantages[:length, trajectory].numpy(), expected, atol=1e-6)
+        assert torch.equal(advantages[length:, trajectory], torch.zeros(5 - length))
 
 
 def information(group: str, time: int) -> dict:
@@ -95,9 +131,10 @@ def two_groups_episode(steps: int = 3) -> MultiAgentEpisode:
     return episode
 
 
-def estimated(episodes: list[MultiAgentEpisode]) -> tuple[dict, list[tuple[str, int]]]:
-    """The batch after GroupAdvantageEstimation, and which (agent, row of its episode) each row is."""
-    connector = GroupAdvantageEstimation(gamma=GAMMA, lambda_=LAMBDA)
+def tabled(episodes: list[MultiAgentEpisode]) -> tuple[dict, list[tuple[str, int]]]:
+    """The batch after GroupCriticTable, as RLlib's pipeline gives it (after AddOneTs and BatchIndividualItems:
+    numpy, per module), then NumpyToTensor; and which (agent, row of its episode) each row is."""
+    connector = GroupCriticTable()
     single_agent_episodes = list(connector.single_agent_episode_iterator(episodes, agents_that_stepped_only=False))
     add_one_ts_to_episodes_and_truncate(single_agent_episodes)
     observations, rewards, rows = [], [], []
@@ -106,14 +143,19 @@ def estimated(episodes: list[MultiAgentEpisode]) -> tuple[dict, list[tuple[str, 
         observations += list(single.get_observations(slice(0, length)))
         rewards += list(single.get_rewards(slice(0, length)))
         rows += [(single.agent_id, row) for row in range(length)]
-    batch = {
-        "policy": {
-            Columns.OBS: torch.from_numpy(np.stack(observations)),
-            Columns.REWARDS: torch.tensor(rewards, dtype=torch.float32),
-        }
-    }
+    batch = {"policy": {Columns.OBS: np.stack(observations), Columns.REWARDS: np.array(rewards, dtype=np.float32)}}
+    connector(rl_module=None, episodes=episodes, batch=batch)
+    return tree.map_structure(torch.as_tensor, batch), rows
+
+
+def estimated(episodes: list[MultiAgentEpisode], **options) -> tuple[dict, list[tuple[str, int]]]:
+    """The batch after GroupCriticTable and GroupAdvantageEstimation, and which (agent, row of its episode) each row
+    is."""
+    batch, rows = tabled(episodes)
     ValueInObservation.rows_valued = 0
-    connector(rl_module={"policy": ValueInObservation()}, episodes=episodes, batch=batch)
+    GroupAdvantageEstimation(gamma=GAMMA, lambda_=LAMBDA, **options)(
+        rl_module={"policy": ValueInObservation()}, episodes=episodes, batch=batch
+    )
     return batch["policy"], rows
 
 
@@ -142,6 +184,17 @@ def test_every_member_gets_its_groups_advantage_and_each_time_step_counts_once()
     assert all(weights[index[row]] == 0 and advantages[index[row]] == 0 for row in artificial)
     # One value per group and time step: 3 for each group, no bootstrap (the episode ended).
     assert ValueInObservation.rows_valued == 6
+    # The table left the batch, which PPO cuts into minibatches.
+    assert not set(TABLE_COLUMNS) & set(batch)
+
+
+def test_the_advantages_can_be_left_unstandardized():
+    batch, rows = estimated([two_groups_episode()], standardize_advantages=False)
+    index = {row: position for position, row in enumerate(rows)}
+    a = group_advantages(np.array([0.5, 0.4, 0.3]), np.array([0.0, 0.0, 1.0]), 0.0, GAMMA, LAMBDA)
+    advantages = batch[Postprocessing.ADVANTAGES].numpy()
+    assert advantages[index[("a1", 0)]] == pytest.approx(a[0], abs=1e-6)
+    assert advantages[index[("a1", 3)]] == 0.0  # artificial
 
 
 def test_a_chunk_cut_before_the_end_is_bootstrapped_with_the_groups_next_value():
@@ -173,7 +226,7 @@ def test_the_infos_must_give_the_group_and_the_time():
         terminateds={"a1": True, "__all__": True},
     )
     with pytest.raises(ValueError, match=GROUP_INFORMATION_KEY):
-        estimated([episode])
+        tabled([episode])
 
 
 def critic_in_infos(episode_builder):
@@ -210,9 +263,9 @@ def test_the_critics_input_can_come_once_per_group_from_the_infos():
     from_rows, _ = estimated([two_groups_episode()])
     connector_batch, rows = estimated([critic_in_infos(two_groups_episode)])
     # The same advantages and targets as with the critic on the agents' rows, though their observations are 99.
-    for column in (Postprocessing.ADVANTAGES, Postprocessing.VALUE_TARGETS, WEIGHT_COLUMN):
+    for column in (Postprocessing.ADVANTAGES, Postprocessing.VALUE_TARGETS, WEIGHT_COLUMN, CRITIC_INDEX_COLUMN):
         assert torch.allclose(connector_batch[column], from_rows[column]), column
-    # Each action row knows its row of the critic table; the artificial rows -1.
+    # Each action row knows its entry of the critic table; the artificial rows -1.
     index = {row: position for position, row in enumerate(rows)}
     critic_index = connector_batch[CRITIC_INDEX_COLUMN].numpy()
     assert critic_index[index[("a1", 0)]] == critic_index[index[("a2", 0)]] >= 0
@@ -227,6 +280,6 @@ def test_the_value_loss_runs_the_critic_once_per_row_of_the_table_in_the_minibat
     learner._group_advantage_estimation.critic_tables = {"policy": {Columns.OBS: torch.tensor([[0.5], [0.4], [-0.5]])}}
     minibatch = {CRITIC_INDEX_COLUMN: torch.tensor([1, 0, 0, -1, 2])}
     ValueInObservation.rows_valued = 0
-    values = learner._values("policy", ValueInObservation(), minibatch, {})
+    values = learner._values("policy", ValueInObservation(), minibatch)
     assert values.tolist() == pytest.approx([0.4, 0.5, 0.5, 0.5, -0.5])  # -1: an artificial row, of weight 0
     assert ValueInObservation.rows_valued == 3
