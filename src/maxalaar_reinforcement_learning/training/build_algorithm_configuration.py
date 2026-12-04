@@ -23,7 +23,17 @@ def build_algorithm_configuration(
     algorithm: Algorithm
     algorithm_configuration: AlgorithmConfig
 
-    if reinforcement_learning_configuration.algorithm_name == 'PPO':
+    group_critic = reinforcement_learning_configuration.group_critic
+    if reinforcement_learning_configuration.algorithm_name in ('PPO', 'APPO') and group_critic:
+        # The same learner pipeline for both (group_critic/group_critic_algorithms.py).
+        from maxalaar_reinforcement_learning.group_critic.group_critic_algorithms import (
+            GroupCriticAPPO,
+            GroupCriticPPO,
+        )
+
+        algorithm = GroupCriticPPO if reinforcement_learning_configuration.algorithm_name == 'PPO' else GroupCriticAPPO
+        algorithm_configuration = algorithm.get_default_config()
+    elif reinforcement_learning_configuration.algorithm_name == 'PPO':
         algorithm = PPO
         algorithm_configuration = PPOConfig()
     elif reinforcement_learning_configuration.algorithm_name == 'APPO':
@@ -126,10 +136,8 @@ def build_algorithm_configuration(
             kl_target=reinforcement_learning_configuration.kullback_leibler_target,
             vf_loss_coeff=reinforcement_learning_configuration.value_function_loss_coefficient,
         )
-        if reinforcement_learning_configuration.group_critic:
-            from maxalaar_reinforcement_learning.group_critic.group_critic_learner import GroupCriticLearner
-
-            algorithm_configuration.learners(learner_class=GroupCriticLearner)
+        if group_critic:
+            _use_group_critic(algorithm_configuration, reinforcement_learning_configuration)
 
     if isinstance(algorithm_configuration, APPOConfig):
         algorithm_configuration.training(
@@ -152,8 +160,8 @@ def build_algorithm_configuration(
         algorithm_configuration.learners(
             num_aggregator_actors_per_learner=reinforcement_learning_configuration.number_aggregator_actors_per_learner,
         )
-        if reinforcement_learning_configuration.group_critic:
-            _use_group_critic_with_appo(algorithm_configuration, reinforcement_learning_configuration)
+        if group_critic:
+            _use_group_critic(algorithm_configuration, reinforcement_learning_configuration)
 
     if isinstance(algorithm_configuration, DQNConfig):
         algorithm_configuration.training(
@@ -184,10 +192,6 @@ def build_algorithm_configuration(
     if group_observation_key_spaces:
         if not reinforcement_learning_configuration.group_critic:
             raise ValueError('group_observation_key_spaces needs group_critic (the learner fills them from its table)')
-        if isinstance(algorithm_configuration, APPOConfig):
-            # GroupCriticAPPOLearner has no critic table (the critic reads the agents' observations): nothing would
-            # put the keys back for the policy when it learns.
-            raise ValueError('group_observation_key_spaces: PPO only, APPO with group_critic has no critic table')
         if reinforcement_learning_configuration.flatten_observations:
             raise ValueError('group_observation_key_spaces needs Dict observations: not flatten_observations')
         from maxalaar_reinforcement_learning.group_critic.group_observation import AddGroupObservationKeys
@@ -233,43 +237,24 @@ def build_algorithm_configuration(
     return algorithm, algorithm_configuration
 
 
-def _learner_connectors_with_group_trajectories(user_learner_connector, input_observation_space, input_action_space):
-    """The configuration's learner connectors, then GroupTrajectoryColumns (APPO with a critic per group)."""
-    from maxalaar_reinforcement_learning.group_critic.group_trajectory_columns import GroupTrajectoryColumns
-
-    connectors = []
-    if user_learner_connector is not None:
-        made = user_learner_connector(input_observation_space, input_action_space)
-        connectors = list(made) if isinstance(made, (list, tuple)) else [made]
-    return connectors + [GroupTrajectoryColumns()]
-
-
-def _use_group_critic_with_appo(algorithm_configuration: APPOConfig, reinforcement_learning_configuration) -> None:
-    """APPO with a critic per group (group_critic/group_critic_appo_learner.py): its learner, the trajectory columns in
-    the learner pipeline (custom connectors run in the aggregator actors too, after APPO's AddOneTsToEpisodesAndTruncate)
-    and the batches whole."""
-    from functools import partial
-
+def _use_group_critic(algorithm_configuration: AlgorithmConfig, reinforcement_learning_configuration) -> None:
+    """PPO or APPO with a critic per group (group_critic/): their learners' options; the learner classes and the
+    learner pipeline come with the algorithm classes (group_critic_algorithms.py)."""
     from maxalaar_reinforcement_learning.group_critic.group_critic_appo_learner import (
+        GROUP_IMPORTANCE_RATIO_KEY,
         GROUP_IMPORTANCE_RATIOS,
-        GroupCriticAPPOLearner,
     )
+    from maxalaar_reinforcement_learning.group_critic.group_critic_learner import STANDARDIZE_ADVANTAGES_KEY
 
-    if algorithm_configuration.minibatch_size is not None:
-        raise ValueError("APPO with group_critic: the loss needs whole batches, minibatch_size must be None")
-    if reinforcement_learning_configuration.group_importance_ratio not in GROUP_IMPORTANCE_RATIOS:
-        raise ValueError(f"group_importance_ratio: one of {GROUP_IMPORTANCE_RATIOS}")
-    user_learner_connector = reinforcement_learning_configuration.learner_connector
-    algorithm_configuration.training(
-        learner_connector=partial(
-            _learner_connectors_with_group_trajectories,
-            None if user_learner_connector is NotProvided else user_learner_connector,
-        ),
-    )
+    learner_options = {
+        STANDARDIZE_ADVANTAGES_KEY: reinforcement_learning_configuration.group_critic_standardize_advantages,
+    }
+    if isinstance(algorithm_configuration, APPOConfig):
+        if algorithm_configuration.minibatch_size is not None:
+            raise ValueError("APPO with group_critic: the loss needs whole batches, minibatch_size must be None")
+        if reinforcement_learning_configuration.group_importance_ratio not in GROUP_IMPORTANCE_RATIOS:
+            raise ValueError(f"group_importance_ratio: one of {GROUP_IMPORTANCE_RATIOS}")
+        learner_options[GROUP_IMPORTANCE_RATIO_KEY] = reinforcement_learning_configuration.group_importance_ratio
     algorithm_configuration.learners(
-        learner_class=GroupCriticAPPOLearner,
-        learner_config_dict={
-            **algorithm_configuration.learner_config_dict,
-            "group_importance_ratio": reinforcement_learning_configuration.group_importance_ratio,
-        },
+        learner_config_dict={**algorithm_configuration.learner_config_dict, **learner_options},
     )

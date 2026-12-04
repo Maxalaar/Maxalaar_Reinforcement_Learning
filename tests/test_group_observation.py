@@ -8,12 +8,13 @@ import torch
 from ray.rllib.core.columns import Columns
 from ray.rllib.env.multi_agent_episode import MultiAgentEpisode
 
-from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import (
+from maxalaar_reinforcement_learning.group_critic.group_advantage_estimation import GroupAdvantageEstimation
+from maxalaar_reinforcement_learning.group_critic.group_critic_table import (
     CRITIC_INDEX_COLUMN,
     CRITIC_OBSERVATION_INFORMATION_KEY,
+    CRITIC_TABLE_COLUMN,
     GROUP_INFORMATION_KEY,
     TIME_INFORMATION_KEY,
-    GroupAdvantageEstimation,
 )
 from maxalaar_reinforcement_learning.group_critic.group_observation import AddGroupObservationKeys
 
@@ -104,18 +105,72 @@ def test_the_learner_takes_the_missing_keys_from_the_critic_table():
     assert np.allclose(observation["own"].numpy(), [[0.1], [0.2], [0.3], [0.4]])  # the row's own, kept
 
 
-def test_appo_refuses_the_keys_once_per_group():
-    # GroupCriticAPPOLearner has no critic table to take them from.
+def test_the_appo_learner_takes_them_from_the_table_in_the_batch_without_changing_it():
+    """The batch stays in APPO's circular buffer, to be learned from again: completed in a copy."""
+    from ray.rllib.algorithms.appo.torch.appo_torch_learner import APPOTorchLearner
+
+    from maxalaar_reinforcement_learning.group_critic.group_critic_appo_learner import GroupCriticAPPOLearner
+
+    class Module:
+        observation_space = gym.spaces.Dict({"own": OWN_SPACE, "map": MAP_SPACE})
+
+        def unwrapped(self):
+            return self
+
+    seen = {}
+    original = APPOTorchLearner._uncompiled_update
+    APPOTorchLearner._uncompiled_update = lambda self, batch, **kwargs: seen.update(batch)
+    try:
+        learner = GroupCriticAPPOLearner.__new__(GroupCriticAPPOLearner)
+        learner._module = {"policy": Module()}
+        own_rows = {"own": torch.tensor([[0.1], [0.2]])}
+        batch = {
+            "policy": {
+                Columns.OBS: own_rows,
+                CRITIC_INDEX_COLUMN: torch.tensor([1, 0]),
+                CRITIC_TABLE_COLUMN: {"map": torch.tensor([[0.5, 0.5], [0.7, 0.7]]), "own": torch.zeros(2, 1)},
+            }
+        }
+        learner._uncompiled_update(batch)
+    finally:
+        APPOTorchLearner._uncompiled_update = original
+    assert np.allclose(seen["policy"][Columns.OBS]["map"].numpy(), [[0.7, 0.7], [0.5, 0.5]])
+    assert batch["policy"][Columns.OBS] is own_rows and set(own_rows) == {"own"}
+
+
+@pytest.mark.parametrize("algorithm_name", ["PPO", "APPO"])
+def test_ppo_and_appo_have_the_same_learner_pipeline(algorithm_name):
+    """The keys once per group with both; the critic table after RLlib's batching, before the tensors (in APPO's
+    aggregator actors too, which build their pipeline from the configuration)."""
+    from ray.rllib.connectors.common import BatchIndividualItems
+    from ray.rllib.connectors.learner import NumpyToTensor
+
     from maxalaar_reinforcement_learning.configuration.experimentation_configuration import (
         ExperimentationConfiguration,
     )
+    from maxalaar_reinforcement_learning.group_critic.group_critic_table import GroupCriticTable
     from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
 
-    configuration = ExperimentationConfiguration(experimentation_name="appo_test", environment_name="CartPoleRllib")
+    configuration = ExperimentationConfiguration(experimentation_name="group_test", environment_name="CartPoleRllib")
     reinforcement_learning = configuration.reinforcement_learning_configuration
-    reinforcement_learning.algorithm_name = "APPO"
-    reinforcement_learning.minibatch_size = None
+    reinforcement_learning.algorithm_name = algorithm_name
+    reinforcement_learning.minibatch_size = None if algorithm_name == "APPO" else 32
     reinforcement_learning.group_critic = True
+    reinforcement_learning.is_multi_agents = True
+    reinforcement_learning.policies = {"policy"}
+    reinforcement_learning.policy_mapping_function = lambda agent_id, episode, **kwargs: "policy"
     reinforcement_learning.group_observation_key_spaces = {"map": MAP_SPACE}
-    with pytest.raises(ValueError, match="PPO only"):
-        build_algorithm_configuration(configuration)
+    algorithm, algorithm_configuration = build_algorithm_configuration(configuration)
+
+    assert algorithm.__name__ == f"GroupCritic{algorithm_name}"
+    # Tune rebuilds the configuration from a dictionary with the algorithm's default configuration: the class stays.
+    rebuilt = algorithm.get_default_config().update_from_dict(algorithm_configuration.to_dict())
+    assert type(rebuilt) is type(algorithm_configuration)
+    space = gym.spaces.Dict({"agent": gym.spaces.Dict({"own": OWN_SPACE})})
+    pipeline = rebuilt.build_learner_connector(space, gym.spaces.Dict({"agent": gym.spaces.Discrete(2)}))
+    kinds = [type(connector) for connector in pipeline.connectors]
+    position = kinds.index(GroupCriticTable)
+    assert kinds[position - 1] is BatchIndividualItems and kinds[position + 1] is NumpyToTensor
+    assert rebuilt.get_default_learner_class().__name__ == (
+        "GroupCriticLearner" if algorithm_name == "PPO" else "GroupCriticAPPOLearner"
+    )
