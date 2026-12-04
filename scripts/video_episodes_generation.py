@@ -76,7 +76,7 @@ if __name__ == '__main__':
     parser.add_argument(
         '--reinforcement_learning_path',
         type=str,
-        help="The path of repository with the reinforcement learning checkpoint (e.g., './experiments/cartpole/reinforcement_learning/base')"
+        help="The path of repository with the reinforcement learning checkpoint (e.g., './experiments/<machine>/cartpole/reinforcement_learning/base')"
     )
 
     arguments = parser.parse_args()

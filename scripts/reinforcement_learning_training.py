@@ -29,7 +29,7 @@ if __name__ == '__main__':
         type=str,
         default=None,
         help="A checkpoint whose module weights start the training, instead of the configuration's "
-             "initialization_checkpoint_path (e.g., './experiments/cartpole/reinforcement_learning/base/version_0/PPO_.../checkpoint_000010'); "
+             "initialization_checkpoint_path (e.g., './experiments/<machine>/cartpole/reinforcement_learning/base/version_0/PPO_.../checkpoint_000010'); "
              "recorded in the version's reinforcement_learning_configuration.yaml"
     )
 

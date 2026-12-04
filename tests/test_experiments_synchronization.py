@@ -1,6 +1,10 @@
 """What the synchronization of experiments/ shares, and what it does with each file (without network)."""
 
-from maxalaar_reinforcement_learning.synchronization.experiments_synchronization import is_synchronized, plan
+from maxalaar_reinforcement_learning.synchronization.experiments_synchronization import (
+    is_synchronized,
+    machine_of,
+    plan,
+)
 
 VERSION = 'game_ppo/reinforcement_learning/base/version_2'
 TRIAL = f'{VERSION}/PPO_game_00000_0_2026-12-01_10-00-00'
@@ -78,3 +82,9 @@ def test_each_file_goes_the_way_it_changed():
 def test_a_file_purged_here_comes_back_only_if_it_changed_there():
     assert plan({}, {'checkpoint': 'r1'}, {'checkpoint': 'r1'}, lambda path: False).receive == []
     assert plan({}, {'checkpoint': 'r2'}, {'checkpoint': 'r1'}, lambda path: False).receive == ['checkpoint']
+
+
+
+def test_a_file_belongs_to_the_machine_of_its_first_folder():
+    assert machine_of(f'here/{TRIAL}/result.json') == 'here'
+    assert machine_of('.gitattributes') is None

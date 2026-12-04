@@ -11,6 +11,9 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   (torch 2.14 routes some GPU ops, such as 1×1 attention, to Triton kernels that need /sbin/ldconfig and a C compiler,
   both absent on NixOS). Ray pinned to 2.54.0 in pyproject.toml.
 - Scripts run from the project root (paths like `experiments/` are relative to the working directory).
+- experiments/<machine>/<experimentation>/... (decided with Beyond_All_Reason_Reinforcement_Learning's user,
+  2026-12-04; utilities/machine.py): the first level is the machine, its host name in lower case, so that the
+  machines' experiments sit side by side and are shared without overlapping (synchronize_experiments.py).
 - Configuration files define a variable named like the file (`get_configuration_class` relies on it).
 
 ## Decisions
@@ -22,7 +25,7 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 - `ExperimentationConfiguration` only holds reinforcement learning fields; other projects subclass it.
 - Curriculum mode (training/curriculum_training.py, scripts/curriculum_training.py): stages are experimentation
   configuration files, each until its stopping_criterion; the next starts from its final checkpoint (weights only).
-  State in experiments/<curriculum>/version_k/curriculum_state.json; running it again resumes (--new: a new run).
+  State in experiments/<machine>/<curriculum>/version_k/curriculum_state.json; running it again resumes (--new: a new run).
 - No game-specific code here (the user's rule): a game's environment, network and experiments live in its own
   repository, which names its environment by class path (environment_name "package.module.Class", registered by
   environments/register_environments.register_environment). Example: Beyond All Reason, in
@@ -62,8 +65,8 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 - Experiments shared between machines (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04;
   synchronization/experiments_synchronization.py, scripts/synchronize_experiments.py): a private Hugging Face dataset,
   not GitHub; only results (is_synchronized: result.json, progress.csv, error.txt, params.json, *.yaml,
-  checkpoint_*/policies/, evaluations/). Three-way against a state in ~/.cache/maxalaar_reinforcement_learning/: a file
-  changed on both sides is a collision, left and reported; what Tune deletes stays on Hugging Face (the history of
+  checkpoint_*/policies/, evaluations/). The repository has the layout of experiments/, one folder per machine:
+  a machine sends its own, receives the others' (never sent back). Three-way against a state in ~/.cache/maxalaar_reinforcement_learning/; what Tune deletes stays on Hugging Face (the history of
   the policies) and is not received back; nothing is deleted there; the commit is made on the revision read. Run by
   hand (automatic at each checkpoint later, maybe). Trackio's cache moved to ~/.cache/trackio/<project>, rebuilt
   from the result.json files: experiments/ holds only results.

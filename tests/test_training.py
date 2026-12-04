@@ -21,6 +21,7 @@ from maxalaar_reinforcement_learning.environments.register_environments import r
 from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
 from maxalaar_reinforcement_learning.training.run_training import create_training_version, start_training
 from maxalaar_reinforcement_learning.utilities.initialize_ray import initialize_ray
+from maxalaar_reinforcement_learning.utilities.machine import machine_name
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GPUS = 1 if torch.cuda.is_available() else 0
@@ -151,7 +152,7 @@ def test_training_script_then_export(tmp_path: Path):
         working_directory=tmp_path,
     )
     assert training.returncode == 0, training.stderr[-3000:]
-    checkpoints = list((tmp_path / "experiments" / "script_test").rglob("checkpoint_*"))
+    checkpoints = list((tmp_path / "experiments" / machine_name() / "script_test").rglob("checkpoint_*"))
     assert checkpoints, "the training wrote no checkpoint"
     # Each checkpoint has its policy exported beside it, during the training (export_policies_at_checkpoint).
     unexported = [path for path in checkpoints if not (path / "policies" / "default_policy" / "policy.onnx").is_file()]
@@ -160,7 +161,7 @@ def test_training_script_then_export(tmp_path: Path):
     export = run_script(
         "export_reinforcement_learning_module.py",
         "--checkpoints_source",
-        str(tmp_path / "experiments" / "script_test"),
+        str(tmp_path / "experiments" / machine_name() / "script_test"),
         "--export_formats",
         "onnx",
         working_directory=tmp_path,

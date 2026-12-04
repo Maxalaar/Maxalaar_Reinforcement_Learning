@@ -19,6 +19,7 @@ import torch
 from maxalaar_reinforcement_learning.configuration.curriculum_configuration import CurriculumConfiguration
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.training.curriculum_training import check_stages, curriculum_training
+from maxalaar_reinforcement_learning.utilities.machine import machine_name
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GPUS = 1 if torch.cuda.is_available() else 0
@@ -62,7 +63,7 @@ def test_each_stage_starts_from_the_weights_of_the_previous_one(tmp_path: Path, 
 
     assert curriculum_training(curriculum)
 
-    state = json.loads((tmp_path / "experiments" / "curriculum_test" / "version_0" / "curriculum_state.json").read_text())
+    state = json.loads((tmp_path / "experiments" / machine_name() / "curriculum_test" / "version_0" / "curriculum_state.json").read_text())
     assert [stage["status"] for stage in state["stages"]] == ["completed", "completed"]
     first_weights = module_weights(Path(state["stages"][0]["final_checkpoint_path"]))
     second_weights = module_weights(Path(state["stages"][1]["final_checkpoint_path"]))
@@ -86,7 +87,7 @@ def test_an_interrupted_stage_resumes_where_it_stopped(tmp_path: Path):
     """))
     command = [sys.executable, str(PROJECT_ROOT / "scripts" / "curriculum_training.py"),
                "--curriculum_configuration_file", "interrupted_curriculum.py"]
-    version_path = tmp_path / "experiments" / "interrupted_curriculum" / "version_0"
+    version_path = tmp_path / "experiments" / machine_name() / "interrupted_curriculum" / "version_0"
 
     # Interrupted (Ctrl+C) once the second stage has a checkpoint.
     process = subprocess.Popen(command, cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

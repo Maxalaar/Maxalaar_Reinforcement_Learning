@@ -36,16 +36,17 @@ so a missing optional dependency only affects its own environment.
 
 ## Usage
 
-Scripts are run from the project root; results go to `experiments/<experimentation_name>/`.
+Scripts are run from the project root; results go to `experiments/<machine>/<experimentation_name>/`
+(the machine: its host name in lower case).
 
 ```bash
 python scripts/reinforcement_learning_training.py --experimentation_configuration_file configurations/cart_pole/cart_pole.py
 python scripts/continue_reinforcement_learning_training.py \
     --experimentation_configuration_file configurations/cart_pole/cart_pole.py \
-    --reinforcement_learning_path experiments/cart_pole/reinforcement_learning/base/version_0
+    --reinforcement_learning_path experiments/<machine>/cart_pole/reinforcement_learning/base/version_0
 python scripts/display_episodes.py --experimentation_configuration_file ... --reinforcement_learning_path ...
 python scripts/video_episodes_generation.py --experimentation_configuration_file ... --reinforcement_learning_path ...
-python scripts/export_reinforcement_learning_module.py --checkpoints_source experiments/cart_pole --export_formats onnx
+python scripts/export_reinforcement_learning_module.py --checkpoints_source experiments/<machine>/cart_pole --export_formats onnx
 python scripts/monitoring.py
 python scripts/system_resource_monitoring.py
 python scripts/synchronize_experiments.py          # experiments/ shared between machines, see below
@@ -54,9 +55,8 @@ python scripts/synchronize_experiments.py          # experiments/ shared between
 `synchronize_experiments.py` shares the results of `experiments/` between machines through a private Hugging Face
 dataset repository (`<account>/<project folder>_experiments` by default, `--repository` otherwise; `--dry_run` shows
 what would move): curves, parameters, failures, exported policies and evaluations, not the rest of the checkpoints.
-It needs `pip install -e ".[synchronization]"` and `hf auth login`. Each file is compared on both sides with its last
-synchronization: a file changed on both sides is left as it is and reported, so a configuration should train on one
-machine only.
+It needs `pip install -e ".[synchronization]"` and `hf auth login`. The repository has the layout of
+`experiments/`, one folder per machine: a machine sends its own and receives the others'.
 
 A configuration file defines an `ExperimentationConfiguration` in a variable named like the file
 (`configurations/cart_pole/cart_pole.py` defines `cart_pole`). Weights & Biases logging needs

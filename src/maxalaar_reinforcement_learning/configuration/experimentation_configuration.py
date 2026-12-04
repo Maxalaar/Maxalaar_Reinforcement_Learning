@@ -6,6 +6,7 @@ import yaml
 from maxalaar_reinforcement_learning.configuration.display_episodes_configuration import DisplayEpisodesConfiguration
 from maxalaar_reinforcement_learning.configuration.reinforcement_learning_configuration import ReinforcementLearningConfiguration
 from maxalaar_reinforcement_learning.configuration.video_episodes_generation_configuration import VideoEpisodesGenerationConfiguration
+from maxalaar_reinforcement_learning.utilities.machine import experiments_path
 
 
 class ExperimentationConfiguration:
@@ -22,7 +23,8 @@ class ExperimentationConfiguration:
         self.wandb_api_key_file_path: Path = Path('./secrets/wandb_api_key.txt')
 
         self.experimentation_name: str = experimentation_name
-        self.experimentation_storage_path: Path = Path.cwd() / 'experiments' / self.experimentation_name
+        # experiments/<machine>/<experimentation>: the machines' experiments side by side (utilities/machine.py).
+        self.experimentation_storage_path: Path = experiments_path() / self.experimentation_name
         self.videos_path: Path = self.experimentation_storage_path / 'videos'
 
         self.environment_name: str = environment_name

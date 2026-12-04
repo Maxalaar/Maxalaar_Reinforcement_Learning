@@ -1,6 +1,6 @@
 """Train the stages of a curriculum one after the other, and resume it where it stopped.
 
-experiments/<curriculum name>/version_<k>/
+experiments/<machine>/<curriculum name>/version_<k>/
     curriculum_state.json   status of each stage (pending, running, completed), its training and final checkpoint
     curriculum.log          one line per event
     stage_<number>_<configuration file name>/reinforcement_learning/...   the usual training directories of the stage

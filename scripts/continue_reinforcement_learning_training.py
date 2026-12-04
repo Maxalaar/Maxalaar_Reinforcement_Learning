@@ -28,7 +28,7 @@ if __name__ == '__main__':
         '--reinforcement_learning_path',
         type=str,
         required=True,
-        help="Path to the version directory of the training to resume (e.g., './experiments/cartpole/reinforcement_learning/base/version_0/')"
+        help="Path to the version directory of the training to resume (e.g., './experiments/<machine>/cartpole/reinforcement_learning/base/version_0/')"
     )
 
     arguments = parser.parse_args()

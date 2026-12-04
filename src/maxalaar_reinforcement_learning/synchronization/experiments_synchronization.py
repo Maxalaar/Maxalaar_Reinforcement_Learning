@@ -1,5 +1,9 @@
 """The results of experiments/ shared between machines through a private Hugging Face dataset repository.
 
+The repository has the layout of experiments/: one folder per machine, experiments/<machine>/<experimentation>/...
+(utilities/machine.py, decided with the user, 2026-12-04). A machine sends its own folder and receives the others'
+(never sent back): no file is written by two machines, a configuration can train on several.
+
 What is shared (is_synchronized): the curves (result.json, progress.csv), the failures (error.txt), the parameters
 (params.json, *.yaml), the exported policies of the checkpoints (checkpoint_*/policies/) and the evaluations
 (evaluations/). The rest of a checkpoint (optimizer, env runners' state) and Tune's state stay on the machine that trains.
@@ -7,23 +11,26 @@ What is shared (is_synchronized): the curves (result.json, progress.csv), the fa
 Each file is compared on both sides with what it was at the last synchronization (a state kept in
 ~/.cache/maxalaar_reinforcement_learning/experiments_synchronization/):
     - changed here only: sent; changed there only: received;
-    - changed on both sides (or present on both, different, never synchronized): a collision, left untouched and reported;
+    - changed on both sides (or present on both, different, never synchronized): a collision, left untouched and reported
+      (only possible if another machine took this one's name); a file of another machine is never sent: what changed
+      there is received, what was changed here is overwritten;
     - deleted here after a synchronization (Tune's purge of old checkpoints): kept on Hugging Face, not received again.
 Nothing is ever deleted from Hugging Face: it keeps every policy ever sent. The commit is made on the revision read
 (parent_commit): if the other machine sent something meanwhile, it is refused, and running again settles it.
 
-The rule that avoids collisions: a configuration trains on one machine only.
+Files of the repository at its root (.gitattributes) are ignored.
 """
 
 import glob
 import hashlib
 import json
-import os
 import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Callable
+
+from maxalaar_reinforcement_learning.utilities.machine import machine_name
 
 SYNCHRONIZED_FILE_NAMES = {'result.json', 'progress.csv', 'error.txt', 'params.json'}
 STATE_DIRECTORY = Path.home() / '.cache' / 'maxalaar_reinforcement_learning' / 'experiments_synchronization'
@@ -85,6 +92,12 @@ def plan(
     return result
 
 
+def machine_of(path: str) -> str | None:
+    """The machine a file of experiments/ belongs to: its first folder (None for a file at the root)."""
+    parts = PurePosixPath(path).parts
+    return parts[0] if len(parts) > 1 else None
+
+
 def _hashes(path: Path) -> tuple[str, str]:
     """The sha256 of a file (what Hugging Face gives for a file stored in LFS / Xet) and its git blob id (for the
     others)."""
@@ -108,8 +121,13 @@ def _state_file(repository: str, experiments: Path) -> Path:
     return STATE_DIRECTORY / f'{repository.replace("/", "__")}__{place}.json'
 
 
-def synchronize(experiments: Path, repository: str | None = None, dry_run: bool = False) -> Plan:
+def synchronize(
+    experiments: Path, repository: str | None = None, dry_run: bool = False, machine: str | None = None
+) -> Plan:
     """Synchronizes experiments/ with the Hugging Face dataset repository (created private if missing).
+
+    machine: this machine's folder in experiments/ and there, utilities.machine.machine_name() by default. The plan's
+    paths are relative to experiments/, as the repository's.
 
     repository: "namespace/name", or "name" in the namespace of the account logged in (hf auth login); by default
     "<account>/<project folder>_experiments", the project folder being the one holding experiments/.
@@ -117,6 +135,9 @@ def synchronize(experiments: Path, repository: str | None = None, dry_run: bool 
     from huggingface_hub import CommitOperationAdd, HfApi, snapshot_download
     from huggingface_hub.hf_api import RepoFile
 
+    machine = machine or machine_name()
+    if not machine or '/' in machine or machine.startswith('.'):
+        raise ValueError(f'Not a machine name: {machine!r}')
     api = HfApi()
     if repository is None:
         repository = f'{experiments.resolve().parent.name}_experiments'
@@ -133,7 +154,7 @@ def synchronize(experiments: Path, repository: str | None = None, dry_run: bool 
     remote_files = {}
     if revision is not None:
         for entry in api.list_repo_tree(repository, recursive=True, revision=revision, repo_type='dataset'):
-            if isinstance(entry, RepoFile) and is_synchronized(entry.path):
+            if isinstance(entry, RepoFile) and machine_of(entry.path) is not None and is_synchronized(entry.path):
                 remote_files[entry.path] = entry
 
     state_file = _state_file(repository, experiments)
@@ -145,6 +166,8 @@ def synchronize(experiments: Path, repository: str | None = None, dry_run: bool 
     }
 
     def changed_here(relative: str, path: Path) -> bool:
+        if machine_of(relative) != machine:
+            return False  # another machine's file: what Hugging Face has wins
         known = state.get(relative)
         if known is None:
             return True
@@ -159,6 +182,8 @@ def synchronize(experiments: Path, repository: str | None = None, dry_run: bool 
         {relative: known['remote'] for relative, known in state.items()},
         lambda relative: _same_as_remote(local_files[relative], remote_files[relative]),
     )
+    # Only this machine's files are sent (another machine's missing on Hugging Face, removed there, is not sent back).
+    result.send = [relative for relative in result.send if machine_of(relative) == machine]
     if dry_run:
         return result
 
@@ -196,11 +221,13 @@ def synchronize(experiments: Path, repository: str | None = None, dry_run: bool 
                 copy.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(local_files[relative], copy)
                 sent[relative] = (copy, _hashes(copy)[0])
-                operations.append(CommitOperationAdd(path_in_repo=relative, path_or_fileobj=str(copy)))
+                operations.append(
+                    CommitOperationAdd(path_in_repo=relative, path_or_fileobj=str(copy))
+                )
             commit = api.create_commit(
                 repository,
                 operations,
-                commit_message=f'{len(operations)} files from {os.uname().nodename}',
+                commit_message=f'{len(operations)} files from {machine}',
                 repo_type='dataset',
                 parent_commit=revision,
             )
