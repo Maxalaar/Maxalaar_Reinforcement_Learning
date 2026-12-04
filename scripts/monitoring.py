@@ -92,6 +92,9 @@ def common_curves(result: dict) -> dict:
         'episode/length': runners.get('episode_len_mean'),
         'performance/seconds_per_iteration': seconds,
         'performance/environment_steps_per_second': steps / seconds if steps and seconds else None,
+        # The machine's memory used, desktop included: Ray's memory monitor kills a worker beyond
+        # ray_memory_usage_threshold.
+        'performance/memory_used_percent': result.get('perf', {}).get('ram_util_percent'),
     }
     return {key: number for key, value in chosen.items() if (number := _number(value)) is not None}
 

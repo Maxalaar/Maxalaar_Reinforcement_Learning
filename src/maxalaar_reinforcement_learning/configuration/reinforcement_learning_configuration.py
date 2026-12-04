@@ -137,6 +137,11 @@ class ReinforcementLearningConfiguration:
         # Initialization from previous checkpoint (transfer learning)
         self.initialization_checkpoint_path: Optional[Path] = None
 
+        # Failures: how many times Tune resumes the trial from its last checkpoint after it fails (FailureConfig's
+        # max_failures, over the whole training); -1: always. Fixed when the training starts, as the checkpoint
+        # configuration: a resumed training keeps it.
+        self.maximum_trial_failures: int = 0
+
         # Checkpoint Configuration
         self.number_checkpoint_to_keep: Optional[int] = 10
         self.checkpoint_score_attribute: Optional[str] = 'evaluation/env_runners/episode_return_mean'

@@ -9,7 +9,7 @@ from typing import Optional
 
 from ray import tune
 from ray.air.integrations.wandb import WandbLoggerCallback
-from ray.tune import CheckpointConfig, RunConfig
+from ray.tune import CheckpointConfig, FailureConfig, RunConfig
 
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
@@ -108,6 +108,7 @@ def _run_configuration(experimentation_configuration: ExperimentationConfigurati
             checkpoint_frequency=reinforcement_learning_configuration.checkpoint_frequency,
             checkpoint_at_end=True,
         ),
+        failure_config=FailureConfig(max_failures=reinforcement_learning_configuration.maximum_trial_failures),
         callbacks=callbacks,
     )
 

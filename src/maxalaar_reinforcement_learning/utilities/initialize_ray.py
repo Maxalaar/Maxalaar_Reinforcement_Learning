@@ -8,6 +8,9 @@ from maxalaar_reinforcement_learning.configuration.experimentation_configuration
 
 def initialize_ray(experimentation_configuration: ExperimentationConfiguration, local_mode: Optional[bool] = None):
     os.environ.update(experimentation_configuration.ray_environment_variables)
+    if experimentation_configuration.ray_memory_usage_threshold is not None:
+        # Read by the raylet that ray.init starts from this process.
+        os.environ['RAY_memory_usage_threshold'] = str(experimentation_configuration.ray_memory_usage_threshold)
 
     system_config = None
     if experimentation_configuration.ray_bind_to_localhost:

@@ -4,6 +4,7 @@ They start Ray and train for real (about a minute in total); the learner uses th
 which is where restoring the optimizer state used to crash (see patches/).
 """
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -11,11 +12,14 @@ from pathlib import Path
 
 import pytest
 import ray
+import ray.cloudpickle
 import torch
+from ray.rllib.algorithms.callbacks import DefaultCallbacks
 
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.environments.register_environments import register_environments
 from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
+from maxalaar_reinforcement_learning.training.run_training import create_training_version, start_training
 from maxalaar_reinforcement_learning.utilities.initialize_ray import initialize_ray
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +82,42 @@ def test_dense_ppo_resumes_with_evaluation_on_the_local_runner(tmp_path: Path):
     configuration = small_configuration("restore_local_evaluation_test")
     configuration.reinforcement_learning_configuration.evaluation_num_environment_runners = 0
     train_save_restore_train(configuration, tmp_path / "checkpoint")
+
+
+class FailsOnceAtTheSecondIteration(DefaultCallbacks):
+    """Makes the trial fail once, after its second iteration (the marker file of FAILURE_MARKER tells it has)."""
+
+    def on_train_result(self, *, algorithm, result, **kwargs):
+        marker = Path(os.environ["FAILURE_MARKER"])
+        if result["training_iteration"] == 2 and not marker.exists():
+            marker.touch()
+            raise RuntimeError("the failure of the test")
+
+
+def test_a_failed_trial_resumes_from_its_last_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    configuration = small_configuration("failure_test")
+    configuration.experimentation_storage_path = tmp_path / "failure_test"
+    configuration.reinforcement_learning_storage_path = configuration.experimentation_storage_path / "reinforcement_learning"
+    reinforcement_learning = configuration.reinforcement_learning_configuration
+    reinforcement_learning.callback = FailsOnceAtTheSecondIteration
+    reinforcement_learning.maximum_trial_failures = 1
+    reinforcement_learning.stopping_criterion = {"training_iteration": 3}
+    configuration.ray_environment_variables = {"FAILURE_MARKER": str(tmp_path / "failed")}
+    configuration.ray_memory_usage_threshold = 0.9
+    # The callback class is defined here: its workers get it by value.
+    ray.cloudpickle.register_pickle_by_value(sys.modules[__name__])
+    monkeypatch.delenv("RAY_memory_usage_threshold", raising=False)
+    initialize_ray(configuration)
+    try:
+        assert os.environ["RAY_memory_usage_threshold"] == "0.9"
+        register_environments()
+        outcome = start_training(configuration, create_training_version(configuration))
+    finally:
+        ray.shutdown()
+        ray.cloudpickle.unregister_pickle_by_value(sys.modules[__name__])
+    assert (tmp_path / "failed").exists(), "the trial did not fail"
+    assert outcome.error is None
+    assert outcome.last_result["training_iteration"] == 3
 
 
 def run_script(name: str, *arguments: str, working_directory: Path) -> subprocess.CompletedProcess:

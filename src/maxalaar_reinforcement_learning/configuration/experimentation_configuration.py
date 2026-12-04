@@ -35,6 +35,10 @@ class ExperimentationConfiguration:
         self.ray_bind_to_localhost: bool = True
         # Size of Ray's object store (bytes, in /dev/shm); None: Ray's default, 30 % of the RAM. It grows up to it.
         self.ray_object_store_memory: Optional[int] = None
+        # Fraction of the machine's memory (the desktop included) beyond which Ray's memory monitor kills a worker
+        # (RAY_memory_usage_threshold); None: Ray's default, 0.95. A killed environment runner is restarted by RLlib
+        # (fresh environments); a killed trial is resumed from its last checkpoint by maximum_trial_failures.
+        self.ray_memory_usage_threshold: Optional[float] = None
         self.ray_health_check_period_ms: int = 5000
         self.ray_health_check_failure_threshold: int = 60
         self.ray_environment_variables: dict = {

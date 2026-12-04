@@ -53,6 +53,12 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   With APPO (GroupCriticAPPOLearner: V-trace once per group, group_importance_ratio) the critic reads the agents'
   observations: no critic_observation in the infos, and group_observation_key_spaces is refused.
 
+- Restarts without a supervisor (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04): only
+  reinforcement_learning_training.py and continue_reinforcement_learning_training.py are launched; the configuration
+  sets Ray's own options, in full names: ray_memory_usage_threshold (RAY_memory_usage_threshold, set before ray.init),
+  maximum_trial_failures (FailureConfig's max_failures, stored in the trial: a resume keeps the value it started with;
+  tested by test_a_failed_trial_resumes_from_its_last_checkpoint). RLlib restarts dead environment runners by default.
+
 ## Known issues / follow-ups
 - Machine profiles (resources separate from experiments) not done yet; only the cart_pole configurations
   were migrated; cluster/criann scripts updated but not run.
