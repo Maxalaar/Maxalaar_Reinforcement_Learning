@@ -10,7 +10,11 @@ What it does:
        curves into experiments/trackio/: one Trackio project for the whole folder, one run per training version, named
        by its path in experiments/ (<experimentation>/<training>/version_N);
     2. starts the Trackio dashboard and opens it: every training on each curve, ticked or not in the list of runs.
-       Ctrl+C stops it.
+       Ctrl+C stops it;
+    3. reads experiments/ again every --refresh_seconds (60 by default): a running training's curves follow.
+With --share, the dashboard also gets a public address (https://<random>.gradio.live, Trackio's tunnel through Hugging
+Face's share servers, about a week long, a new one at each start): whoever has it sees the curves, from anywhere. The
+address printed is the one without the write token.
 
 The curves:
     - those of every reinforcement learning (common_curves()): sections learning, episode and performance;
@@ -186,7 +190,10 @@ if __name__ == '__main__':
     import time
     import webbrowser
 
-    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--share', action='store_true', help='also a public address (gradio.live), for another computer')
+    parser.add_argument('--refresh_seconds', type=float, default=60.0, help='how often experiments/ is read again')
+    arguments = parser.parse_args()
     os.environ.setdefault('DISPLAY', ':0')
     if not EXPERIMENTS.is_dir():
         raise SystemExit(f'No experiments/ in {Path.cwd()}: run it from the folder of the project whose trainings to show')
@@ -197,13 +204,26 @@ if __name__ == '__main__':
         raise SystemExit('No training in experiments/')
     print(f'{project}: {len(runs)} trainings\n  ' + '\n  '.join(runs), flush=True)
 
-    server, local_url, _, _ = trackio.show(project=project, open_browser=False, block_thread=False)
-    page = local_url.rstrip('/') + f'/?project={project}&__theme=light'
-    webbrowser.open_new(page)
+    server, local_url, share_url, _ = trackio.show(
+        project=project, open_browser=False, block_thread=False, share=arguments.share
+    )
+    query = f'/?project={project}&__theme=light'
+    page = local_url.rstrip('/') + query
+    if arguments.share:
+        if not share_url:
+            server.close(verbose=False)
+            raise SystemExit('No public address: Trackio could not open its tunnel')
+        print(f'\nPublic address (whoever has it sees the curves):\n{share_url.rstrip("/")}{query}', flush=True)
+    else:
+        webbrowser.open_new(page)
     print(f'\n{page}\nCtrl+C to stop.', flush=True)
     try:
+        last_read = time.monotonic()
         while True:
             time.sleep(1)
+            if time.monotonic() - last_read >= arguments.refresh_seconds:
+                synchronize(project)
+                last_read = time.monotonic()
     except KeyboardInterrupt:
         server.close(verbose=False)
         print('\nStopped.', flush=True)
