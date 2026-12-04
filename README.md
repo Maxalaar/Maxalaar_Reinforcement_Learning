@@ -48,7 +48,15 @@ python scripts/video_episodes_generation.py --experimentation_configuration_file
 python scripts/export_reinforcement_learning_module.py --checkpoints_source experiments/cart_pole --export_formats onnx
 python scripts/monitoring.py
 python scripts/system_resource_monitoring.py
+python scripts/synchronize_experiments.py          # experiments/ shared between machines, see below
 ```
+
+`synchronize_experiments.py` shares the results of `experiments/` between machines through a private Hugging Face
+dataset repository (`<account>/<project folder>_experiments` by default, `--repository` otherwise; `--dry_run` shows
+what would move): curves, parameters, failures, exported policies and evaluations, not the rest of the checkpoints.
+It needs `pip install -e ".[synchronization]"` and `hf auth login`. Each file is compared on both sides with its last
+synchronization: a file changed on both sides is left as it is and reported, so a configuration should train on one
+machine only.
 
 A configuration file defines an `ExperimentationConfiguration` in a variable named like the file
 (`configurations/cart_pole/cart_pole.py` defines `cart_pole`). Weights & Biases logging needs
@@ -68,6 +76,7 @@ src/maxalaar_reinforcement_learning/
 ├── patches/           Ray fixes (see below)
 ├── environments/      registry, wrappers, one folder per environment
 ├── neural_network/    building blocks and network visualizer
+├── synchronization/   experiments/ shared between machines (Hugging Face)
 └── utilities/         Ray initialisation, versions of runs, saving
 scripts/               the programs above
 configurations/        experiments: cart_pole

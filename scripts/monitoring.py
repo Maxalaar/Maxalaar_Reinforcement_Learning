@@ -7,11 +7,12 @@ conda create -n Trackio_Interface python=3.13 && conda activate Trackio_Interfac
 
 What it does:
     1. reads the result.json of every training in experiments/ (only what changed since the last time) and writes its
-       curves into experiments/trackio/: one Trackio project for the whole folder, one run per training version, named
-       by its path in experiments/ (<experimentation>/<training>/version_N);
+       curves into Trackio's cache, ~/.cache/trackio/<project folder>/: one Trackio project for the whole folder, one
+       run per training version, named by its path in experiments/ (<experimentation>/<training>/version_N);
     2. starts the Trackio dashboard and opens it: every training on each curve, ticked or not in the list of runs.
        Ctrl+C stops it;
     3. reads experiments/ again every --refresh_seconds (60 by default): a running training's curves follow.
+The trainings of other machines are there too once received by scripts/synchronize_experiments.py.
 With --share, the dashboard also gets a public address (https://<random>.gradio.live, Trackio's tunnel through Hugging
 Face's share servers, about a week long, a new one at each start): whoever has it sees the curves, from anywhere. The
 address printed is the one without the write token.
@@ -37,7 +38,9 @@ from pathlib import Path
 ENVIRONMENT = 'Trackio_Interface'
 EXPERIMENTS = Path('experiments')
 PROJECT_CURVES = Path('monitoring') / 'curves.py'
-STORE = EXPERIMENTS / 'trackio'
+# Trackio's cache, out of experiments/ (which holds only results, shared by synchronize_experiments.py): rebuilt
+# from the result.json files when missing.
+STORE = Path.home() / '.cache' / 'trackio' / Path.cwd().name
 STATE_FILE = STORE / 'imported.json'
 # How the trainings are laid out in Trackio: changed, everything is read again (with the curves' definition).
 LAYOUT = 'one project per folder, one run per training version named by its path in experiments/'

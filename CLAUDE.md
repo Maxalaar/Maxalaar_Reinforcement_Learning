@@ -59,6 +59,15 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   maximum_trial_failures (FailureConfig's max_failures, stored in the trial: a resume keeps the value it started with;
   tested by test_a_failed_trial_resumes_from_its_last_checkpoint). RLlib restarts dead environment runners by default.
 
+- Experiments shared between machines (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04;
+  synchronization/experiments_synchronization.py, scripts/synchronize_experiments.py): a private Hugging Face dataset,
+  not GitHub; only results (is_synchronized: result.json, progress.csv, error.txt, params.json, *.yaml,
+  checkpoint_*/policies/, evaluations/). Three-way against a state in ~/.cache/maxalaar_reinforcement_learning/: a file
+  changed on both sides is a collision, left and reported; what Tune deletes stays on Hugging Face (the history of
+  the policies) and is not received back; nothing is deleted there; the commit is made on the revision read. Run by
+  hand (automatic at each checkpoint later, maybe). Trackio's cache moved to ~/.cache/trackio/<project>, rebuilt
+  from the result.json files: experiments/ holds only results.
+
 ## Known issues / follow-ups
 - Machine profiles (resources separate from experiments) not done yet; only the cart_pole configurations
   were migrated; cluster/criann scripts updated but not run.

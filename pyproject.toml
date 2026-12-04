@@ -39,6 +39,8 @@ all-environments = [
     "maxalaar-reinforcement-learning[box2d,mujoco,atari,flappy-bird,tetris,mini-grid,vizdoom,godot,rocket-league]",
 ]
 development = ["ruff", "basedpyright", "pytest"]
+# scripts/synchronize_experiments.py: experiments/ shared between machines through Hugging Face
+synchronization = ["huggingface_hub>=1.0"]
 
 [build-system]
 requires = ["setuptools>=68"]
