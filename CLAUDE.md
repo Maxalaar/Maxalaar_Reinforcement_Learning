@@ -34,9 +34,11 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 
 - Exported policies (decided with the user, 2026-11-08; export/policy_export.py): an RLlib checkpoint loads only while
   its module class exists under the same import path. With export_policies_at_checkpoint (False by default: it needs
-  the "export" extra), each checkpoint gets <checkpoint>/policies/<policy>/policy.onnx (observation leaves ->
-  ACTION_DIST_INPUTS, from forward_inference) and policy.json (inputs, spaces, environment configuration, module class,
-  commits), playable without the code. Only new trainings: a resumed one keeps the callbacks it started with;
+  the "export" extra), each checkpoint gets <checkpoint>/policies/<policy>/policy.onnx (observation leaves -> action
+  leaves: forward_inference, then the module's distribution's to_deterministic, Box actions clipped to their bounds;
+  no exploration, decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-09: the distribution can
+  change without breaking an exported policy) and policy.json (inputs, outputs, spaces, environment configuration,
+  module class, commits), playable without the code. Only new trainings: a resumed one keeps the callbacks it started with;
   scripts/export_policies.py exports existing checkpoints. The thesis export (forward_onnx, deterministic action) stays.
   An architecture to export must not branch on the data (`if mask.any():` breaks torch.export).
 

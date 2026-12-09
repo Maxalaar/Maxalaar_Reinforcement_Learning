@@ -15,6 +15,11 @@ pytest.importorskip('onnxscript')
 
 import onnxruntime  # noqa: E402
 from ray.rllib.core.columns import Columns  # noqa: E402
+from ray.rllib.core.distribution.torch.torch_distribution import (  # noqa: E402
+    TorchCategorical,
+    TorchDiagGaussian,
+    TorchMultiDistribution,
+)
 from ray.rllib.core.rl_module.multi_rl_module import MultiRLModuleSpec  # noqa: E402
 from ray.rllib.core.rl_module.rl_module import RLModuleSpec  # noqa: E402
 from ray.rllib.core.rl_module.torch import TorchRLModule  # noqa: E402
@@ -22,7 +27,7 @@ from ray.rllib.core.rl_module.torch import TorchRLModule  # noqa: E402
 from maxalaar_reinforcement_learning.export.policy_export import (  # noqa: E402
     DESCRIPTION_FILE_NAME,
     ONNX_FILE_NAME,
-    OUTPUT_NAME,
+    ACTION_OUTPUT_NAME,
     POLICIES_DIRECTORY_NAME,
     PolicyExportCallback,
     export_checkpoint_policies,
@@ -89,9 +94,10 @@ def test_the_exported_policy_plays_as_the_module_without_its_code(tmp_path: Path
 
     session = onnxruntime.InferenceSession(str(tmp_path / ONNX_FILE_NAME))
     observations = sample_observations(OBSERVATION_SPACE, batch_size=50, seed=7)
-    obtained = session.run([OUTPUT_NAME], observations)[0]
+    observations['command_mask'][:, 0] = 1  # at least one action allowed
+    obtained = session.run([ACTION_OUTPUT_NAME], observations)[0]
     with torch.no_grad():
-        expected = module.forward_inference(
+        logits = module.forward_inference(
             {
                 Columns.OBS: {
                     'units': {'position': torch.from_numpy(observations['units.position'])},
@@ -101,9 +107,57 @@ def test_the_exported_policy_plays_as_the_module_without_its_code(tmp_path: Path
             }
         )[Columns.ACTION_DIST_INPUTS].numpy()
 
-    assert obtained.shape == (50, 3)
-    assert np.array_equal(np.isinf(obtained), observations['command_mask'] == 0)
-    assert np.allclose(obtained[np.isfinite(expected)], expected[np.isfinite(expected)], atol=1e-5)
+    # The action itself, the most likely one: the distribution is inside the ONNX.
+    assert obtained.shape == (50,)
+    assert np.array_equal(obtained, logits.argmax(axis=-1))
+    assert all(observations['command_mask'][row, action] == 1 for row, action in enumerate(obtained))
+
+
+class CommandAndPoint(TorchRLModule):
+    """A command and a point of a Box [0, 1]², from RLlib's default distributions (a categorical, a Gaussian)."""
+
+    def setup(self):
+        self.layer = torch.nn.Linear(3 * 2 + 1, 3 + 4)
+        self.action_dist_cls = TorchMultiDistribution.get_partial_dist_cls(
+            space=self.action_space,
+            child_distribution_cls_struct={'command': TorchCategorical, 'point': TorchDiagGaussian},
+            input_lens=[3, 4],
+        )
+
+    def _forward(self, batch, **kwargs):
+        observation = batch[Columns.OBS]
+        features = torch.cat([observation['units']['position'].flatten(1), observation['health']], dim=-1)
+        return {Columns.ACTION_DIST_INPUTS: 10 * self.layer(features)}
+
+
+def test_an_action_of_several_leaves_has_an_output_each_its_box_clipped_to_its_bounds(tmp_path: Path):
+    action_space = gym.spaces.Dict({'command': gym.spaces.Discrete(3), 'point': gym.spaces.Box(0, 1, (2,), np.float32)})
+    torch.manual_seed(0)
+    module = CommandAndPoint(observation_space=OBSERVATION_SPACE, action_space=action_space, model_config={})
+    export_policy(module, tmp_path)
+    description = json.loads((tmp_path / DESCRIPTION_FILE_NAME).read_text())
+    assert [(entry['name'], entry['action_path'], entry['shape'], entry['dtype']) for entry in description['outputs']] == [
+        ('action.command', ['command'], [], 'int64'),
+        ('action.point', ['point'], [2], 'float32'),
+    ]
+
+    session = onnxruntime.InferenceSession(str(tmp_path / ONNX_FILE_NAME))
+    observations = sample_observations(OBSERVATION_SPACE, batch_size=50, seed=7)
+    command, point = session.run(['action.command', 'action.point'], observations)
+    with torch.no_grad():
+        logits = module.forward_inference(
+            {
+                Columns.OBS: {
+                    'units': {'position': torch.from_numpy(observations['units.position'])},
+                    'command_mask': torch.from_numpy(observations['command_mask']),
+                    'health': torch.from_numpy(observations['health']),
+                }
+            }
+        )[Columns.ACTION_DIST_INPUTS].numpy()
+    assert np.array_equal(command, logits[:, :3].argmax(axis=-1))
+    mean = logits[:, 3:5]
+    assert ((mean < 0) | (mean > 1)).any()  # some Gaussian means off the Box
+    assert np.allclose(point, np.clip(mean, 0, 1), atol=1e-5)
 
 
 def test_the_description_says_what_the_policy_expects(tmp_path: Path):
@@ -115,7 +169,8 @@ def test_the_description_says_what_the_policy_expects(tmp_path: Path):
         ('health', [1], 'float32'),
         ('units.position', [3, 2], 'float32'),
     ]
-    assert description['output'] == {'name': OUTPUT_NAME, 'size': 3}
+    assert description['outputs'] == [{'name': ACTION_OUTPUT_NAME, 'action_path': [], 'shape': [], 'dtype': 'int64'}]
+    assert 'action_distribution' not in description
     assert description['environment_configuration'] == {'observation_version': 1}
     assert description['module_class'].endswith('test_policy_export.MaskedPolicy')
     assert description['action_space']['space'] == 'discrete'
