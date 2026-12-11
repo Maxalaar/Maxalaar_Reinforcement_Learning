@@ -13,7 +13,7 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 - Scripts run from the project root (paths like `experiments/` are relative to the working directory).
 - experiments/<machine>/<experimentation>/... (decided with Beyond_All_Reason_Reinforcement_Learning's user,
   2026-12-04; utilities/machine.py): the first level is the machine, its host name in lower case, so that the
-  machines' experiments sit side by side and are shared without overlapping (synchronize_experiments.py).
+  machines' experiments sit side by side and are shared without overlapping (synchronize.py).
 - Configuration files define a variable named like the file (`get_configuration_class` relies on it).
 
 ## Decisions
@@ -65,13 +65,23 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   tested by test_a_failed_trial_resumes_from_its_last_checkpoint). RLlib restarts dead environment runners by default.
 
 - Experiments shared between machines (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04;
-  synchronization/experiments_synchronization.py, scripts/synchronize_experiments.py): a private Hugging Face dataset,
+  synchronization/hugging_face.py, scripts/synchronize.py): a private Hugging Face dataset,
   not GitHub; only results (is_synchronized: result.json, progress.csv, error.txt, params.json, *.yaml,
   checkpoint_*/policies/, evaluations/). The repository has the layout of experiments/, one folder per machine:
   a machine sends its own, receives the others' (never sent back). Three-way against a state in ~/.cache/maxalaar_reinforcement_learning/; what Tune deletes stays on Hugging Face (the history of
-  the policies) and is not received back; nothing is deleted there; the commit is made on the revision read. Run by
-  hand (automatic at each checkpoint later, maybe). Trackio's cache moved to ~/.cache/trackio/<project>, rebuilt
-  from the result.json files: experiments/ holds only results.
+  the policies) and is not received back; nothing is deleted there; the commit is made on the revision read.
+  scripts/synchronize.py runs it every 10 minutes (--once: one time). The monitoring's curves are in
+  ~/.cache/maxalaar_reinforcement_learning/monitoring/<project>, rebuilt from the results: experiments/ holds only
+  results.
+
+- Monitoring (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-10): the curves are defined once
+  (monitoring/curves.py: chosen curves, sections ranked by SECTIONS since TensorBoard sorts them by name). Two scripts:
+  scripts/monitoring.py, the page here (TensorBoard, one event file per training version appended to);
+  scripts/synchronize.py, everything that leaves the machine, in a loop (--period_seconds, 600): Hugging Face, then
+  Weights & Biases (synchronization/weights_and_biases.py: this machine's trainings only, as on Hugging Face, so
+  every machine can run it; the runs it sent are deleted and sent again when curves.definition() changes). Pure
+  python, no shell script. Trackio (slow page) and MLflow (too many options) were dropped; a Hugging Face Docker Space
+  needs a PRO subscription.
 
 ## Known issues / follow-ups
 - Machine profiles (resources separate from experiments) not done yet; only the cart_pole configurations

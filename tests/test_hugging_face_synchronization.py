@@ -1,6 +1,6 @@
 """What the synchronization of experiments/ shares, and what it does with each file (without network)."""
 
-from maxalaar_reinforcement_learning.synchronization.experiments_synchronization import (
+from maxalaar_reinforcement_learning.synchronization.hugging_face import (
     is_synchronized,
     machine_of,
     plan,

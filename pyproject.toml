@@ -39,8 +39,11 @@ all-environments = [
     "maxalaar-reinforcement-learning[box2d,mujoco,atari,flappy-bird,tetris,mini-grid,vizdoom,godot,rocket-league]",
 ]
 development = ["ruff", "basedpyright", "pytest"]
-# scripts/synchronize_experiments.py: experiments/ shared between machines through Hugging Face
+# scripts/synchronize.py: experiments/ shared between machines through Hugging Face (and sent to Weights & Biases,
+# already a dependency)
 synchronization = ["huggingface_hub>=1.0"]
+# scripts/monitoring.py: every training on one page here, in TensorBoard
+monitoring = ["tensorboard==2.21.0"]
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -47,16 +47,19 @@ python scripts/continue_reinforcement_learning_training.py \
 python scripts/display_episodes.py --experimentation_configuration_file ... --reinforcement_learning_path ...
 python scripts/video_episodes_generation.py --experimentation_configuration_file ... --reinforcement_learning_path ...
 python scripts/export_reinforcement_learning_module.py --checkpoints_source experiments/<machine>/cart_pole --export_formats onnx
-python scripts/monitoring.py
+python scripts/monitoring.py                       # every training on one page here (TensorBoard)
 python scripts/system_resource_monitoring.py
-python scripts/synchronize_experiments.py          # experiments/ shared between machines, see below
+python scripts/synchronize.py                      # Hugging Face and Weights & Biases every 10 minutes, see below
 ```
 
-`synchronize_experiments.py` shares the results of `experiments/` between machines through a private Hugging Face
-dataset repository (`<account>/<project folder>_experiments` by default, `--repository` otherwise; `--dry_run` shows
-what would move): curves, parameters, failures, exported policies and evaluations, not the rest of the checkpoints.
-It needs `pip install -e ".[synchronization]"` and `hf auth login`. The repository has the layout of
-`experiments/`, one folder per machine: a machine sends its own and receives the others'.
+`synchronize.py` runs every `--period_seconds` (600; `--once`: one time; `--dry_run` shows what would move):
+- it shares the results of `experiments/` between machines through a private Hugging Face dataset repository
+  (`<account>/<project folder>_experiments` by default, `--repository` otherwise): curves, parameters, failures,
+  exported policies and evaluations, not the rest of the checkpoints. The repository has the layout of
+  `experiments/`, one folder per machine: a machine sends its own and receives the others';
+- it sends the curves of this machine's trainings to the Weights & Biases project named like the project folder
+  (`--project` otherwise), the same as `monitoring.py`'s: each machine sends its own.
+It needs `pip install -e ".[synchronization]"`, `hf auth login` and `wandb login`.
 
 A configuration file defines an `ExperimentationConfiguration` in a variable named like the file
 (`configurations/cart_pole/cart_pole.py` defines `cart_pole`). Weights & Biases logging needs

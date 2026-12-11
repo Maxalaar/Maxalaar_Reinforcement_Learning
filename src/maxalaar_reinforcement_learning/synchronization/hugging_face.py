@@ -194,7 +194,7 @@ def synchronize(
             'remote': remote_identifier,
         }
 
-    with tempfile.TemporaryDirectory(prefix='experiments_synchronization_') as temporary:
+    with tempfile.TemporaryDirectory(prefix='hugging_face_synchronization_') as temporary:
         temporary = Path(temporary)
         if result.receive:
             received = temporary / 'received'
