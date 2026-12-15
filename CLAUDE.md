@@ -23,7 +23,7 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   `ray.init(runtime_env=...)`: the user chose to avoid per-actor setup cost. sitecustomize.py does not work with
   conda's Python 3.13, which ships one.
 - `ExperimentationConfiguration` only holds reinforcement learning fields; other projects subclass it.
-- Curriculum mode (training/curriculum_training.py, scripts/curriculum_training.py): stages are experimentation
+- Curriculum mode (training/curriculum_training.py, scripts/train_curriculum.py): stages are experimentation
   configuration files, each until its stopping_criterion; the next starts from its final checkpoint (weights only).
   State in experiments/<machine>/<curriculum>/version_k/curriculum_state.json; running it again resumes (--new: a new run).
 - No game-specific code here (the user's rule): a game's environment, network and experiments live in its own
@@ -69,7 +69,7 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   observations: no critic_observation in the infos, and group_observation_key_spaces is refused.
 
 - Restarts without a supervisor (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04): only
-  reinforcement_learning_training.py and continue_reinforcement_learning_training.py are launched; the configuration
+  train.py and continue_training.py are launched; the configuration
   sets Ray's own options, in full names: ray_memory_usage_threshold (RAY_memory_usage_threshold, set before ray.init),
   maximum_trial_failures (FailureConfig's max_failures, stored in the trial: a resume keeps the value it started with;
   tested by test_a_failed_trial_resumes_from_its_last_checkpoint). RLlib restarts dead environment runners by default.
@@ -86,7 +86,8 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 
 - Monitoring (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-10): the curves are defined once
   (monitoring/curves.py: chosen curves, sections ranked by SECTIONS since TensorBoard sorts them by name). Two scripts:
-  scripts/monitoring.py, the page here (TensorBoard, one event file per training version appended to);
+  scripts/monitoring.py, the page here (TensorBoard, one event file per training version appended to; and this
+  machine's resources every 5 s, run machine/<host>, since 2026-12-15: system_resource_monitoring.py merged in);
   scripts/synchronize.py, everything that leaves the machine, in a loop (--period_seconds, 600): Hugging Face, then
   Weights & Biases (synchronization/weights_and_biases.py: this machine's trainings only, as on Hugging Face, so
   every machine can run it; the runs it sent are deleted and sent again when curves.definition() changes). Pure

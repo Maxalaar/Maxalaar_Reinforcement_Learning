@@ -40,15 +40,14 @@ Scripts are run from the project root; results go to `experiments/<machine>/<exp
 (the machine: its host name in lower case).
 
 ```bash
-python scripts/reinforcement_learning_training.py --experimentation_configuration_file configurations/cart_pole/cart_pole.py
-python scripts/continue_reinforcement_learning_training.py \
+python scripts/train.py --experimentation_configuration_file configurations/cart_pole/cart_pole.py
+python scripts/continue_training.py \
     --experimentation_configuration_file configurations/cart_pole/cart_pole.py \
     --reinforcement_learning_path experiments/<machine>/cart_pole/reinforcement_learning/base/version_0
 python scripts/display_episodes.py --experimentation_configuration_file ... --reinforcement_learning_path ...
-python scripts/video_episodes_generation.py --experimentation_configuration_file ... --reinforcement_learning_path ...
+python scripts/record_videos.py --experimentation_configuration_file ... --reinforcement_learning_path ...
 python scripts/export_policies.py experiments/<machine>/cart_pole --formats onnx ncnn   # beside each checkpoint
-python scripts/monitoring.py                       # every training on one page here (TensorBoard)
-python scripts/system_resource_monitoring.py
+python scripts/monitoring.py                       # every training and this machine's resources on one page here
 python scripts/synchronize.py                      # Hugging Face and Weights & Biases every 10 minutes, see below
 ```
 

@@ -146,7 +146,7 @@ def test_training_script_then_export(tmp_path: Path):
     )
 
     training = run_script(
-        "reinforcement_learning_training.py",
+        "train.py",
         "--experimentation_configuration_file",
         str(configuration_file),
         working_directory=tmp_path,

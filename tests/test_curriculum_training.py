@@ -85,7 +85,7 @@ def test_an_interrupted_stage_resumes_where_it_stopped(tmp_path: Path):
         )
         interrupted_curriculum.checkpoint_frequency = 1
     """))
-    command = [sys.executable, str(PROJECT_ROOT / "scripts" / "curriculum_training.py"),
+    command = [sys.executable, str(PROJECT_ROOT / "scripts" / "train_curriculum.py"),
                "--curriculum_configuration_file", "interrupted_curriculum.py"]
     version_path = tmp_path / "experiments" / machine_name() / "interrupted_curriculum" / "version_0"
 

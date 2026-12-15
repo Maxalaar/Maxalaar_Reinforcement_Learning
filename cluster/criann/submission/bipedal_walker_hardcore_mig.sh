@@ -32,4 +32,4 @@ params=(
 )
 
 ls
-PYTHONPATH=$(pwd) srun python3 scripts/reinforcement_learning_training.py ${params[@]}
+PYTHONPATH=$(pwd) srun python3 scripts/train.py ${params[@]}
