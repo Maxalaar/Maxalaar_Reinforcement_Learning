@@ -1,4 +1,4 @@
-"""Policies exported to ONNX with their description (export/policy_export.py), without Ray nor training."""
+"""Policies exported to ONNX and ncnn with their description (export/policy_export.py), without Ray nor training."""
 
 import dataclasses
 import enum
@@ -222,9 +222,90 @@ def test_the_callback_of_an_older_pickle_still_exports():
 
     callback = PolicyExportCallback({'observation_version': 1})
     del callback._processes
+    del callback.formats
     restored = pickle.loads(pickle.dumps(callback))
     assert restored._processes == []
+    assert restored.formats == ('onnx',)
     assert restored.environment_configuration == {'observation_version': 1}
+
+
+def test_the_ncnn_files_play_as_the_module(tmp_path: Path):
+    """ncnn beside the ONNX: its graph ends at the distribution's inputs, decoded with policy.ncnn.json (a categorical's
+    argmax, a Gaussian's mean), its blobs in the order of policy.json's inputs; write_ncnn checks it against PyTorch
+    over 64 steps."""
+    pytest.importorskip('pnnx')
+    pytest.importorskip('ncnn')
+    action_space = gym.spaces.Dict({'command': gym.spaces.Discrete(3), 'point': gym.spaces.Box(0, 1, (2,), np.float32)})
+    torch.manual_seed(0)
+    module = CommandAndPoint(observation_space=OBSERVATION_SPACE, action_space=action_space, model_config={})
+    export_policy(module, tmp_path, formats=('onnx', 'ncnn'))
+    description = json.loads((tmp_path / DESCRIPTION_FILE_NAME).read_text())
+    ncnn_description = json.loads((tmp_path / 'policy.ncnn.json').read_text())
+
+    assert description['files'] == {
+        'onnx': [ONNX_FILE_NAME],
+        'ncnn': ['policy.ncnn.param', 'policy.ncnn.bin', 'policy.ncnn.json'],
+    }
+    assert [entry['name'] for entry in ncnn_description['inputs']] == [entry['name'] for entry in description['inputs']]
+    assert [entry['blob'] for entry in ncnn_description['inputs']] == ['in0', 'in1', 'in2']
+    assert ncnn_description['outputs'] == [{'blob': 'out0', 'name': 'action_distribution_inputs'}]
+    assert [(entry['name'], entry['type'], entry['offset'], entry['length']) for entry in ncnn_description['actions']] == [
+        ('command', 'discrete', 0, 3),
+        ('point', 'box', 3, 4),
+    ]
+    assert [(weights['num_input'], weights['num_output']) for weights in ncnn_description['weights']] == [(7, 7)]
+
+
+def test_a_network_ncnn_cannot_run_is_refused(tmp_path: Path):
+    """The mask of MaskedPolicy (torch.eq, masked_fill) has no ncnn layer: refused, rather than a crash of ncnn."""
+    pytest.importorskip('pnnx')
+    with pytest.raises(ValueError, match='no ncnn layer'):
+        export_policy(policy(), tmp_path, formats=('ncnn',))
+
+
+def test_a_recurrent_policy_takes_its_state_and_gives_the_next(tmp_path: Path):
+    """An actor-critic with an LSTM each: the ONNX carries the whole state (the critic's goes through unchanged), ncnn
+    only the actor's, the one the action depends on."""
+    pytest.importorskip('pnnx')
+    pytest.importorskip('ncnn')
+    from maxalaar_reinforcement_learning.architectures.dense_lstm_ppo import DenseLstmPPO
+
+    torch.manual_seed(0)
+    module = DenseLstmPPO(
+        observation_space=gym.spaces.Box(-1, 1, (4,), np.float32),
+        action_space=gym.spaces.Discrete(3),
+        model_config={'lstm_cell_size': 8, 'configuration_pre_lstm': [8], 'configuration_post_lstm': [8]},
+        inference_only=False,
+    )
+    export_policy(module, tmp_path, formats=('onnx', 'ncnn'))
+    description = json.loads((tmp_path / DESCRIPTION_FILE_NAME).read_text())
+    ncnn_description = json.loads((tmp_path / 'policy.ncnn.json').read_text())
+
+    assert description['is_stateful']
+    states = ['actor.c', 'actor.h', 'critic.c', 'critic.h']
+    assert [entry['name'] for entry in description['inputs']] == ['observation'] + [f'state_in.{state}' for state in states]
+    assert [entry['name'] for entry in description['outputs']] == ['action'] + [f'state_out.{state}' for state in states]
+    assert [entry['shape'] for entry in description['inputs'][1:]] == [[8]] * 4
+    assert [entry['name'] for entry in ncnn_description['inputs']] == ['observation', 'state_in.actor.c', 'state_in.actor.h']
+    assert [entry['name'] for entry in ncnn_description['outputs']] == [
+        'action_distribution_inputs', 'state_out.actor.c', 'state_out.actor.h'
+    ]
+
+    # Two steps in onnxruntime, the state fed back, as the module plays them.
+    session = onnxruntime.InferenceSession(str(tmp_path / ONNX_FILE_NAME))
+    names = [entry['name'] for entry in description['outputs']]
+    observations = np.random.default_rng(0).uniform(-1, 1, (2, 5, 4)).astype(np.float32)
+    state = {f'state_in.{name}': np.zeros((5, 8), np.float32) for name in states}
+    module_state = {key: {leaf: torch.zeros(5, 8) for leaf in ('c', 'h')} for key in ('actor', 'critic')}
+    for observation in observations:
+        outputs = dict(zip(names, session.run(names, {'observation': observation, **state})))
+        with torch.no_grad():
+            expected = module.forward_inference(
+                {Columns.OBS: torch.from_numpy(observation)[:, None], Columns.STATE_IN: module_state}
+            )
+        assert np.array_equal(outputs['action'], expected[Columns.ACTION_DIST_INPUTS][:, 0].argmax(-1).numpy())
+        state = {f'state_in.{name}': outputs[f'state_out.{name}'] for name in states}
+        module_state = expected[Columns.STATE_OUT]
 
 
 def test_a_configuration_is_written_as_json_data():
@@ -238,10 +319,3 @@ def test_a_configuration_is_written_as_json_data():
         },
         'size': 2.5,
     }
-
-
-def test_a_recurrent_policy_is_refused(tmp_path: Path, monkeypatch):
-    module = policy()
-    monkeypatch.setattr(module, 'is_stateful', lambda: True)
-    with pytest.raises(ValueError, match='recurrent'):
-        export_policy(module, tmp_path)

@@ -95,7 +95,12 @@ def _run_configuration(experimentation_configuration: ExperimentationConfigurati
         # Imported here: the export needs the "export" extra (onnx, onnxscript, onnxruntime).
         from maxalaar_reinforcement_learning.export.policy_export import PolicyExportCallback
 
-        callbacks.append(PolicyExportCallback(experimentation_configuration.environment_configuration))
+        callbacks.append(
+            PolicyExportCallback(
+                experimentation_configuration.environment_configuration,
+                tuple(reinforcement_learning_configuration.exported_policy_formats),
+            )
+        )
 
     return RunConfig(
         name=version_path.name,

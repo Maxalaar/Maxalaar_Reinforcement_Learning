@@ -1,6 +1,5 @@
 from typing import Dict, Any, Optional, Type
 import numpy as np
-import gymnasium as gym
 import torch
 from torch import nn, TensorType
 from ray.rllib.core.rl_module.apis import ValueFunctionAPI
@@ -161,33 +160,6 @@ class DensePPO(TorchRLModule, ValueFunctionAPI):
             output['critic_values'] = critic_output.detach().cpu().numpy()
 
         return output
-
-    def forward_inference_logits(self, obs_dict: dict) -> dict:
-        # Raw actor logits, before any action distribution: what the ncnn export
-        # carries (the action is decoded by the caller), and the base of `forward_onnx`.
-        obs = obs_dict['obs']
-
-        if self.use_same_encoder_actor_critic:
-            logits = self.actor_layers(self.encoder_layers(obs))
-        else:
-            logits = self.actor_layers(obs)
-
-        return {'logits': logits}
-
-    def forward_onnx(self, obs_dict: dict) -> dict:
-        logits = self.forward_inference_logits(obs_dict)['logits']
-
-        if not isinstance(self.action_space, gym.spaces.Dict):
-            return {'output': logits}
-
-        action = (
-            self.get_inference_action_dist_cls()
-            .from_logits(logits)
-            .to_deterministic()
-            .sample()
-        )
-
-        return action
 
     @override(ValueFunctionAPI)
     def compute_values(

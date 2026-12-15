@@ -25,6 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # pip install -e ".[export,box2d]" ... ; "all-environments" installs every environment below.
+# scripts/export_policies.py, export_policies_at_checkpoint: ONNX (onnx, onnxscript, onnxruntime), ncnn (pnnx, ncnn)
 export = ["onnx", "onnxscript", "onnxruntime", "pnnx", "ncnn"]
 box2d = ["Box2D"]                          # LunarLander, BipedalWalker, CarRacing
 mujoco = ["gymnasium[mujoco]"]             # Ant

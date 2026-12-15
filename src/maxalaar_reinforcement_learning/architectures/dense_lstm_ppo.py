@@ -1,6 +1,6 @@
 from typing import Dict, Any, Optional, Type
-import numpy as np
 import gymnasium as gym
+import numpy as np
 import tree
 import torch
 from torch import nn, Tensor
@@ -26,6 +26,10 @@ class DenseLstmPPO(TorchRLModule, ValueFunctionAPI):
             action_space=self.action_space,
             framework='torch',
         )
+        if not isinstance(self.action_space, (gym.spaces.Dict, gym.spaces.Tuple)):
+            # A single distribution: none of the fixes below applies (the class swap of to_deterministic would turn
+            # its TorchDeterministic back into an empty categorical).
+            return composite_distribution_class
 
         # Ray's composite `logp()` (as of ray==2.56.0) squeezes away the last
         # dimension of any `Discrete` sub-action whose shape ends in 1 -- meant for
@@ -223,6 +227,28 @@ class DenseLstmPPO(TorchRLModule, ValueFunctionAPI):
 
         return output
 
+    @override(TorchRLModule)
+    def _forward_inference(self, batch, **kwargs):
+        # The actor only (evaluation, exported policies): with an LSTM of its own, the critic's state goes through
+        # unchanged and its LSTM is not run (pnnx cannot convert an LSTM whose output is not used, 2026-12-11).
+        # Exploration and training run both (_forward, _forward_train): the critic's state is carried there.
+        if self.use_same_encoder_actor_critic:
+            actor_embedding, _, state_out = self.get_post_lstm_embedding(batch)
+        else:
+            state_in = batch.get(Columns.STATE_IN, self.get_initial_state())
+            actor_embedding, actor_state_out = self._compute_post_lstm_embedding(
+                batch, self.actor_pre_lstm_dense, self.actor_lstm, state_in['actor'],
+            )
+            state_out = {'actor': actor_state_out, 'critic': state_in['critic']}
+        # The head on (batch × time, features), the same as on (batch, time, features): ncnn then sees InnerProduct
+        # layers, whose weights its export describes (not Gemm).
+        batch_size, time_size, features = actor_embedding.shape
+        action_distribution_inputs = self.actor_layers(actor_embedding.reshape(batch_size * time_size, features))
+        return {
+            Columns.ACTION_DIST_INPUTS: action_distribution_inputs.reshape(batch_size, time_size, -1),
+            Columns.STATE_OUT: state_out,
+        }
+
     def _forward_train(self, batch, **kwargs):
         actor_embedding, critic_embedding, state_out = self.get_post_lstm_embedding(batch)
         action_distribution_inputs = self.actor_layers(actor_embedding)
@@ -234,46 +260,6 @@ class DenseLstmPPO(TorchRLModule, ValueFunctionAPI):
         }
 
         return output
-
-    def forward_inference_logits(self, obs_dict: dict) -> dict:
-        # Stateful single-step export: the caller (rllib_repertory/export/ncnn_export.py)
-        # wires the actor LSTM's hidden state in (state_in_h/state_in_c) and out
-        # (state_out_h/state_out_c), so the exported graph carries real memory
-        # across calls -- the caller is responsible for feeding back state_out as
-        # the next call's state_in, and for resetting it to zero on episode
-        # boundaries. Only the actor path is needed here (the export is for
-        # action inference, not values).
-        obs = obs_dict['obs']
-
-        pre_lstm_dense = self.pre_lstm_dense if self.use_same_encoder_actor_critic else self.actor_pre_lstm_dense
-        lstm = self.lstm if self.use_same_encoder_actor_critic else self.actor_lstm
-
-        pre_lstm_embedding = pre_lstm_dense(obs).unsqueeze(1)
-
-        h = obs_dict['state_in_h'].unsqueeze(0)
-        c = obs_dict['state_in_c'].unsqueeze(0)
-
-        post_lstm_embedding, (h_out, c_out) = lstm(pre_lstm_embedding, (h, c))
-        logits = self.actor_layers(post_lstm_embedding.squeeze(1))
-
-        return {'logits': logits, 'state_out_h': h_out.squeeze(0), 'state_out_c': c_out.squeeze(0)}
-
-    def forward_onnx(self, obs_dict: dict) -> dict:
-        inference_outputs = self.forward_inference_logits(obs_dict)
-        logits = inference_outputs['logits']
-        state_out = {'state_out_h': inference_outputs['state_out_h'], 'state_out_c': inference_outputs['state_out_c']}
-
-        if not isinstance(self.action_space, gym.spaces.Dict):
-            return {'output': logits, **state_out}
-
-        action = (
-            self.get_inference_action_dist_cls()
-            .from_logits(logits)
-            .to_deterministic()
-            .sample()
-        )
-
-        return {**dict(action), **state_out}
 
     @override(ValueFunctionAPI)
     def compute_values(

@@ -38,9 +38,19 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   leaves: forward_inference, then the module's distribution's to_deterministic, Box actions clipped to their bounds;
   no exploration, decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-09: the distribution can
   change without breaking an exported policy) and policy.json (inputs, outputs, spaces, environment configuration,
-  module class, commits), playable without the code. Only new trainings: a resumed one keeps the callbacks it started with;
-  scripts/export_policies.py exports existing checkpoints. The thesis export (forward_onnx, deterministic action) stays.
-  An architecture to export must not branch on the data (`if mask.any():` breaks torch.export).
+  module class, commits, files of each format), playable without the code. Only new trainings: a resumed one keeps
+  the callbacks it started with; scripts/export_policies.py exports existing checkpoints. An architecture to export
+  must not branch on the data (`if mask.any():` breaks torch.export).
+- One export, ONNX and ncnn (merged with the thesis export, decided with Beyond_All_Reason_Reinforcement_Learning's
+  user, 2026-12-11): PolicyNetwork (forward_inference, no method of the module's own) for both, formats chosen by
+  --formats / exported_policy_formats (onnx by default). ncnn (export/ncnn_format.py; inference on small devices,
+  batch of 1) ends at the distribution's inputs, pnnx having no argmax, decoded by policy.ncnn.json (categorical,
+  diagonal Gaussian; another distribution refused), which also describes the graph for a display (layers, weights of
+  each InnerProduct). Recurrent modules in both: the state as inputs and outputs (state_in.*, state_out.*); ncnn keeps
+  only the state the action depends on. pnnx (20261020) crashes on an LSTM whose output is unused: DenseLstmPPO's
+  _forward_inference runs the actor only. A network with operations ncnn has not (masks: torch.eq, masked_fill;
+  Beyond All Reason's module) is refused. The thesis's checkpoint selection (best, v1...vN, manifest.yaml, export/)
+  was dropped.
 
 - A critic per group of agents (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-11-28;
   group_critic/): RLlib 2.54 has none on its new API stack (its MAPPO example, ray PR #56309, is not merged).

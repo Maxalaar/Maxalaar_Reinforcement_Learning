@@ -1,5 +1,26 @@
+"""The ncnn files of an exported policy (export/policy_export.py), for inference on small devices: batch of 1, inputs
+and outputs in float32.
+
+    policy.ncnn.param, policy.ncnn.bin   the graph and its weights (PyTorch -> pnnx -> ncnn)
+    policy.ncnn.json                     its blobs (in<i>, out<i>: the i-th input and output, by name), how to decode
+                                         the action (actions), and the graph described for a display of the network
+                                         (layers with their output shapes; weights: where each InnerProduct's are in
+                                         the .bin, and its strongest connections)
+
+The inputs are in float32, whatever their type in the observation space. A module whose network uses operations ncnn
+has not (a mask by torch.eq and masked_fill, for one) is refused.
+
+The graph ends at the action distribution's inputs (pnnx has no argmax): out0 is them, then the next state of a
+recurrent module (out1...), only the leaves of the state the action depends on (action_state_paths: an actor-critic's
+critic state is of no use to play). The action is decoded with actions: a discrete action is the argmax of its logits
+(plus its start), a Box action the first half of its inputs (a diagonal Gaussian's mean) clipped to its bounds. Other
+distributions cannot be decoded so: the export checks the decoded action against the module's deterministic one and
+refuses them.
+"""
+
 import copy
 import json
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -9,31 +30,17 @@ import numpy as np
 import torch
 from ray.rllib.core.rl_module import RLModule
 
-from maxalaar_reinforcement_learning.export.common import dummy_inputs
+from maxalaar_reinforcement_learning.export.policy_export import (
+    DISTRIBUTION_INPUTS_OUTPUT_NAME,
+    STATE_INPUT_PREFIX,
+    PolicyNetwork,
+    same_outputs,
+    state_name,
+)
 
-
-class NcnnWrapper(torch.nn.Module):
-    """Blob `in<i>` is the i-th input of `dummy_inputs`, blob `out<i>` the i-th of `_output_names`."""
-
-    def __init__(self, model, is_stateful: bool):
-        super().__init__()
-        self.model = model
-        self.is_stateful = is_stateful
-
-    def forward(self, obs, state_in_h=None, state_in_c=None):
-        obs_dict = {'obs': obs}
-        if self.is_stateful:
-            obs_dict['state_in_h'] = state_in_h
-            obs_dict['state_in_c'] = state_in_c
-        outputs = self.model.forward_inference_logits(obs_dict)
-        return tuple(outputs[name] for name in _output_names(self.is_stateful))
-
-
-def _output_names(is_stateful: bool) -> list[str]:
-    names = ['logits']
-    if is_stateful:
-        names += ['state_out_h', 'state_out_c']
-    return names
+PARAMETERS_FILE_NAME = 'policy.ncnn.param'
+WEIGHTS_FILE_NAME = 'policy.ncnn.bin'
+DESCRIPTION_FILE_NAME = 'policy.ncnn.json'
 
 
 def action_layout(action_space: gym.Space) -> List[dict]:
@@ -80,7 +87,8 @@ def decode_actions(logits: np.ndarray, layout: List[dict]) -> Dict[str, np.ndarr
         if entry['type'] == 'discrete':
             actions[entry['name']] = np.asarray(entry['start'] + int(np.argmax(action_logits)))
         else:
-            actions[entry['name']] = action_logits[:entry['size']]
+            # Clipped to its bounds, as the ONNX's action.
+            actions[entry['name']] = np.clip(action_logits[:entry['size']], entry['low'], entry['high'])
     return actions
 
 
@@ -261,8 +269,13 @@ def describe_ncnn_graph(ncnn_param_path: Path, ncnn_bin_path: Path, input_shapes
     return layer_descriptions, weights
 
 
-def verify_ncnn_export(ncnn_param_path: Path, ncnn_bin_path: Path, rl_module: RLModule, number_steps: int = 256):
-    """Consecutive single steps, each side feeding back its own LSTM state."""
+def _unconverted_operations(ncnn_param_path: Path) -> list[str]:
+    """The operations pnnx left as they are (pnnx.Expression, torch.eq, Tensor.masked_fill...): ncnn has no layer for
+    them (it would crash on them)."""
+    return sorted({layer['type'] for layer in _parse_ncnn_param(ncnn_param_path) if '.' in layer['type'] or '::' in layer['type']})
+
+
+def _net(ncnn_param_path: Path, ncnn_bin_path: Path):
     import ncnn
 
     net = ncnn.Net()
@@ -271,121 +284,139 @@ def verify_ncnn_export(ncnn_param_path: Path, ncnn_bin_path: Path, rl_module: RL
     net.opt.use_fp16_arithmetic = False
     net.load_param(str(ncnn_param_path))
     net.load_model(str(ncnn_bin_path))
-
-    input_names, inputs = dummy_inputs(rl_module, batch_size=1)
-    is_stateful = len(inputs) > 1
-    output_names = _output_names(is_stateful)
-    layout = action_layout(rl_module.action_space)
-    action_distribution_class = rl_module.get_inference_action_dist_cls()
-
-    pytorch_state = list(inputs[1:])
-    ncnn_state = [tensor.cpu().numpy()[0] for tensor in inputs[1:]]
-    max_errors = {name: 0.0 for name in output_names}
-    action_errors = {entry['name']: 0.0 for entry in layout}
-
-    for _ in range(number_steps):
-        obs = dummy_inputs(rl_module, batch_size=1)[1][0]
-
-        with torch.no_grad():
-            pytorch_outputs = rl_module.forward_inference_logits(dict(zip(input_names, [obs, *pytorch_state])))
-            pytorch_actions = (
-                action_distribution_class.from_logits(pytorch_outputs['logits']).to_deterministic().sample()
-            )
-        if not isinstance(pytorch_actions, dict):
-            pytorch_actions = {'output': pytorch_actions}
-
-        extractor = net.create_extractor()
-        for i, array in enumerate([obs.cpu().numpy()[0], *ncnn_state]):
-            extractor.input('in' + str(i), ncnn.Mat(np.ascontiguousarray(array, dtype=np.float32)).clone())
-        ncnn_outputs = {}
-        for i, name in enumerate(output_names):
-            _, mat = extractor.extract('out' + str(i))
-            ncnn_outputs[name] = np.array(mat).reshape(-1)
-
-        for name in output_names:
-            error = np.max(np.abs(pytorch_outputs[name].cpu().numpy()[0].reshape(-1) - ncnn_outputs[name]))
-            max_errors[name] = max(max_errors[name], float(error))
-
-        ncnn_actions = decode_actions(ncnn_outputs['logits'], layout)
-        for name, ncnn_action in ncnn_actions.items():
-            pytorch_action = pytorch_actions[name].cpu().numpy()[0].reshape(-1)
-            error = np.max(np.abs(pytorch_action - ncnn_action.reshape(-1)))
-            action_errors[name] = max(action_errors[name], float(error))
-
-        if is_stateful:
-            pytorch_state = [pytorch_outputs['state_out_h'], pytorch_outputs['state_out_c']]
-            ncnn_state = [ncnn_outputs['state_out_h'], ncnn_outputs['state_out_c']]
-
-    for name, error in max_errors.items():
-        print(f'[{name}] max error PyTorch vs ncnn over {number_steps} steps: {error:.6f}')
-    for name, error in action_errors.items():
-        print(f'[action {name}] max error PyTorch vs decoded ncnn: {error:.6f}')
+    return net
 
 
-def rl_module_to_ncnn(rl_module: RLModule, policy_name: str, ncnn_path: Path, file_stem: Optional[str] = None) -> List[Path]:
-    """PyTorch -> pnnx -> ncnn, batch size 1. Outputs the raw logits, decoded with the json."""
+def _run_ncnn(net, inputs: dict[str, np.ndarray], network: PolicyNetwork) -> dict[str, np.ndarray]:
+    """One step of batch 1: the outputs by name, flat."""
+    import ncnn
+
+    extractor = net.create_extractor()
+    for index, name in enumerate(network.input_names):
+        extractor.input('in' + str(index), ncnn.Mat(np.ascontiguousarray(inputs[name][0], dtype=np.float32)).clone())
+    return {
+        name: np.array(extractor.extract('out' + str(index))[1]).reshape(-1)
+        for index, name in enumerate(network.output_names)
+    }
+
+
+def action_state_paths(module: RLModule) -> list[tuple[str, ...]]:
+    """The leaves of a recurrent module's state the action depends on: changing one changes the action distribution's
+    inputs. The ncnn graph carries only them (an actor-critic's critic state, for one, is of no use to play)."""
+    network = PolicyNetwork(module, deterministic_action=False).eval()
+    inputs = network.example_inputs(batch_size=1, seed=0)
+    generator = np.random.default_rng(0)
+    for path in network.state_paths:
+        name = state_name(STATE_INPUT_PREFIX, path)
+        inputs[name] = generator.normal(size=inputs[name].shape).astype(np.float32)
+    reference = network.run(inputs)[DISTRIBUTION_INPUTS_OUTPUT_NAME]
+    kept = []
+    for path in network.state_paths:
+        name = state_name(STATE_INPUT_PREFIX, path)
+        changed = network.run({**inputs, name: inputs[name] + 1.0})[DISTRIBUTION_INPUTS_OUTPUT_NAME]
+        if not np.array_equal(changed, reference):
+            kept.append(path)
+    return kept
+
+
+def verify_ncnn(
+    ncnn_param_path: Path, ncnn_bin_path: Path, module: RLModule, kept_state_paths: list, number_steps: int = 64
+) -> None:
+    """Over consecutive steps, each side feeding back its own state: ncnn's outputs equal PyTorch's, and the action
+    decoded from them is the module's deterministic action."""
+    net = _net(ncnn_param_path, ncnn_bin_path)
+    network = PolicyNetwork(module, deterministic_action=False, kept_state_paths=kept_state_paths).eval()
+    deterministic = PolicyNetwork(module, kept_state_paths=kept_state_paths).eval()
+    layout = action_layout(module.action_space)
+    pytorch_inputs = network.example_inputs(batch_size=1, seed=1)
+    ncnn_inputs = dict(pytorch_inputs)
+    for step in range(number_steps):
+        expected = network.run(pytorch_inputs)
+        obtained = _run_ncnn(net, ncnn_inputs, network)
+        for name in network.output_names:
+            if not same_outputs(expected[name], obtained[name]):
+                raise ValueError(f"{ncnn_param_path}: the ncnn output {name} differs from PyTorch's (step {step})")
+        actions = deterministic.run(pytorch_inputs)
+        decoded = decode_actions(obtained[network.output_names[0]], layout)
+        # The layout's actions in the order of the action outputs (Dict keys sorted), before the state's.
+        for name, entry in zip(deterministic.output_names, layout):
+            if not same_outputs(actions[name], decoded[entry['name']]):
+                raise ValueError(
+                    f'{ncnn_param_path}: the action {entry["name"]} decoded from ncnn is not the module\'s deterministic '
+                    f'action: policy.ncnn.json decodes only a categorical (argmax) and a diagonal Gaussian (mean), '
+                    f'not {module.get_inference_action_dist_cls()}'
+                )
+        pytorch_inputs = network.next_inputs(pytorch_inputs, expected, 100 + step)
+        ncnn_inputs = network.next_inputs(ncnn_inputs, {name: value[None] for name, value in obtained.items()}, 100 + step)
+
+
+def _convert(network: PolicyNetwork, arguments: tuple, ncnn_param_path: Path, ncnn_bin_path: Path) -> None:
+    """PyTorch -> TorchScript -> the pnnx program -> ncnn. The program is run here rather than by pnnx.export, which
+    imports the Python file the program writes: when the program crashes, that file is cut short and the error says
+    nothing of the crash."""
     import pnnx
 
-    print('Export policy to ncnn: ' + policy_name)
-    # pip pnnx is CPU only.
-    rl_module = copy.deepcopy(rl_module).cpu()
-
-    input_names, args = dummy_inputs(rl_module, batch_size=1)
-    is_stateful = len(args) > 1
-    output_names = _output_names(is_stateful)
-
-    stem = file_stem or policy_name
-    ncnn_param_path = ncnn_path / (stem + '.ncnn.param')
-    ncnn_bin_path = ncnn_path / (stem + '.ncnn.bin')
-    metadata_path = ncnn_path / (stem + '.ncnn.json')
-
+    # The program runs in a temporary folder: absolute paths.
+    ncnn_param_path, ncnn_bin_path = ncnn_param_path.resolve(), ncnn_bin_path.resolve()
+    shapes = ','.join('[' + ','.join(str(size) for size in tensor.shape) + ']f32' for tensor in arguments)
     with tempfile.TemporaryDirectory() as temporary_directory:
-        temporary_path = Path(temporary_directory)
-        pnnx.export(
-            NcnnWrapper(rl_module, is_stateful).eval(),
-            str(temporary_path / (stem + '.pt')),
-            args,
-            device='cpu',
-            pnnxparam=str(temporary_path / (stem + '.pnnx.param')),
-            pnnxbin=str(temporary_path / (stem + '.pnnx.bin')),
-            pnnxpy=str(temporary_path / (stem + '_pnnx.py')),
-            pnnxonnx=str(temporary_path / (stem + '.pnnx.onnx')),
-            ncnnparam=str(ncnn_param_path),
-            ncnnbin=str(ncnn_bin_path),
-            ncnnpy=str(temporary_path / (stem + '_ncnn.py')),
-            fp16=False,
+        temporary = Path(temporary_directory)
+        with torch.no_grad():
+            torch.jit.trace(network, arguments).save(str(temporary / 'policy.pt'))
+        completed = subprocess.run(
+            [
+                pnnx.EXEC_PATH, str(temporary / 'policy.pt'), 'inputshape=' + shapes, 'device=cpu', 'fp16=0',
+                'pnnxparam=' + str(temporary / 'policy.pnnx.param'), 'pnnxbin=' + str(temporary / 'policy.pnnx.bin'),
+                'pnnxpy=' + str(temporary / 'policy_pnnx.py'), 'pnnxonnx=' + str(temporary / 'policy.pnnx.onnx'),
+                'ncnnparam=' + str(ncnn_param_path), 'ncnnbin=' + str(ncnn_bin_path),
+                'ncnnpy=' + str(temporary / 'policy_ncnn.py'),
+            ],
+            cwd=temporary,
+            capture_output=True,
+            text=True,
+        )
+    if completed.returncode != 0 or not ncnn_param_path.is_file() or not ncnn_bin_path.is_file():
+        last_lines = '\n'.join((completed.stdout + completed.stderr).strip().splitlines()[-5:])
+        raise ValueError(
+            f'ncnn export of {type(network.module).__qualname__}: pnnx failed (exit code {completed.returncode}), '
+            f'its last lines:\n{last_lines}'
         )
 
-    blob_names = set(ncnn_param_path.read_text().split())
-    for blob_name in ['in' + str(i) for i in range(len(input_names))] + ['out' + str(i) for i in range(len(output_names))]:
-        if blob_name not in blob_names:
-            raise RuntimeError('ncnn export: blob "' + blob_name + '" missing from ' + str(ncnn_param_path))
 
+def write_ncnn(module: RLModule, directory: Path) -> list[str]:
+    """Write the ncnn files of ``module`` into ``directory``, check them; returns their names."""
+    # pip pnnx is CPU only.
+    module = copy.deepcopy(module).cpu().eval()
+    kept_state_paths = action_state_paths(module)
+    network = PolicyNetwork(module, deterministic_action=False, kept_state_paths=kept_state_paths).eval()
+    example = network.example_inputs(batch_size=1, seed=0)
+    # In float32, whatever their type: ncnn has nothing else (a cast back would be a layer ncnn has not).
+    arguments = tuple(torch.from_numpy(example[name]).float() for name in network.input_names)
+    ncnn_param_path = directory / PARAMETERS_FILE_NAME
+    ncnn_bin_path = directory / WEIGHTS_FILE_NAME
+    _convert(network, arguments, ncnn_param_path, ncnn_bin_path)
+    unconverted = _unconverted_operations(ncnn_param_path)
+    if unconverted:
+        raise ValueError(f'ncnn export of {type(module).__qualname__}: no ncnn layer for {unconverted}')
+    blobs = set(ncnn_param_path.read_text().split())
     inputs = [
-        {'blob': 'in' + str(i), 'name': name, 'shape': list(tensor.shape[1:])}
-        for i, (name, tensor) in enumerate(zip(input_names, args))
+        {'blob': 'in' + str(index), 'name': name, 'shape': list(example[name].shape[1:])}
+        for index, name in enumerate(network.input_names)
     ]
-    layers, weights = describe_ncnn_graph(
-        ncnn_param_path, ncnn_bin_path, {entry['blob']: entry['shape'] for entry in inputs}
-    )
-
-    metadata = {
-        'policy_name': policy_name,
+    outputs = [{'blob': 'out' + str(index), 'name': name} for index, name in enumerate(network.output_names)]
+    for entry in inputs + outputs:
+        if entry['blob'] not in blobs:
+            raise RuntimeError(f'ncnn export: blob "{entry["blob"]}" ({entry["name"]}) missing from {ncnn_param_path}')
+    verify_ncnn(ncnn_param_path, ncnn_bin_path, module, kept_state_paths)
+    layers, weights = describe_ncnn_graph(ncnn_param_path, ncnn_bin_path, {entry['blob']: entry['shape'] for entry in inputs})
+    description = {
         'inputs': inputs,
-        'outputs': [
-            {'blob': 'out' + str(i), 'name': name}
-            for i, name in enumerate(output_names)
-        ],
-        'is_stateful': is_stateful,
-        'actions': action_layout(rl_module.action_space),
+        'outputs': outputs,
+        'is_stateful': bool(network.state_paths),
+        'actions': action_layout(module.action_space),
         'layers': layers,
         'weights': weights,
     }
-    with open(metadata_path, 'w') as metadata_file:
-        json.dump(metadata, metadata_file, indent=4)
-
-    print('Exported ncnn: ' + str(ncnn_param_path) + ', ' + str(ncnn_bin_path) + ', ' + str(metadata_path))
-    verify_ncnn_export(ncnn_param_path=ncnn_param_path, ncnn_bin_path=ncnn_bin_path, rl_module=rl_module)
-    print()
-
-    return [ncnn_param_path, ncnn_bin_path, metadata_path]
+    with open(directory / DESCRIPTION_FILE_NAME, 'w') as file:
+        json.dump(description, file, indent=4)
+    return [PARAMETERS_FILE_NAME, WEIGHTS_FILE_NAME, DESCRIPTION_FILE_NAME]

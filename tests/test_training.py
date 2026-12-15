@@ -28,7 +28,7 @@ GPUS = 1 if torch.cuda.is_available() else 0
 
 # Small and fast settings, written into the configuration files of the script test too. As in real trainings, the
 # learner and the environment runner are separate Ray actors (the learner on the GPU). The architecture is
-# one of this package: the ONNX export relies on its forward_onnx (RLlib's default module has none).
+# one of this package.
 SMALL_SETTINGS = f"""
 from maxalaar_reinforcement_learning.architectures.dense_ppo import DensePPO
 configuration.reinforcement_learning_configuration.architecture = DensePPO
@@ -158,16 +158,18 @@ def test_training_script_then_export(tmp_path: Path):
     unexported = [path for path in checkpoints if not (path / "policies" / "default_policy" / "policy.onnx").is_file()]
     assert not unexported, f"checkpoints without their exported policy: {unexported}"
 
+    # Exported again afterwards, in both formats.
     export = run_script(
-        "export_reinforcement_learning_module.py",
-        "--checkpoints_source",
+        "export_policies.py",
         str(tmp_path / "experiments" / machine_name() / "script_test"),
-        "--export_formats",
+        "--formats",
         "onnx",
+        "ncnn",
         working_directory=tmp_path,
     )
     assert export.returncode == 0, export.stderr[-3000:]
-    assert list((tmp_path / "experiments").rglob("*.onnx")), "the export wrote no ONNX file"
+    unexported = [path for path in checkpoints if not (path / "policies" / "default_policy" / "policy.ncnn.param").is_file()]
+    assert not unexported, f"checkpoints without their ncnn policy: {unexported}"
 
 
 @pytest.mark.parametrize("path", sorted((PROJECT_ROOT / "configurations").rglob("*.py")), ids=lambda path: path.stem)

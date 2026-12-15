@@ -46,7 +46,7 @@ python scripts/continue_reinforcement_learning_training.py \
     --reinforcement_learning_path experiments/<machine>/cart_pole/reinforcement_learning/base/version_0
 python scripts/display_episodes.py --experimentation_configuration_file ... --reinforcement_learning_path ...
 python scripts/video_episodes_generation.py --experimentation_configuration_file ... --reinforcement_learning_path ...
-python scripts/export_reinforcement_learning_module.py --checkpoints_source experiments/<machine>/cart_pole --export_formats onnx
+python scripts/export_policies.py experiments/<machine>/cart_pole --formats onnx ncnn   # beside each checkpoint
 python scripts/monitoring.py                       # every training on one page here (TensorBoard)
 python scripts/system_resource_monitoring.py
 python scripts/synchronize.py                      # Hugging Face and Weights & Biases every 10 minutes, see below
@@ -75,7 +75,7 @@ src/maxalaar_reinforcement_learning/
 ├── connectors/        connectors logging observations and actions
 ├── callbacks/         memory usage callback
 ├── checkpoints/       finding the best checkpoint, reading its configuration
-├── export/            ONNX and ncnn export
+├── export/            exported policies: ONNX and ncnn, beside each checkpoint
 ├── patches/           Ray fixes (see below)
 ├── environments/      registry, wrappers, one folder per environment
 ├── neural_network/    building blocks and network visualizer
