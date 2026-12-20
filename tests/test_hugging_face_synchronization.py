@@ -73,15 +73,38 @@ def test_each_file_goes_the_way_it_changed():
         last_remote=last_remote,
         same_content=lambda path: path in ('equal', 'never_synchronized_same'),
     )
-    assert result.send == ['here', 'new_here']
-    assert result.receive == ['new_there', 'there']
-    assert result.collisions == ['both', 'never_synchronized_different']
+    # All of this machine: Hugging Face is a copy of it. What is here wins (changed there too, or never recorded); what is
+    # not here is deleted there.
+    assert result.send == ['both', 'here', 'never_synchronized_different', 'new_here', 'there']
+    assert result.receive == []
     assert result.record == ['equal', 'never_synchronized_same']
+    assert result.delete_there == ['new_there', 'purged_here']
+    assert result.delete_here == []
 
 
-def test_a_file_purged_here_comes_back_only_if_it_changed_there():
-    assert plan({}, {'checkpoint': 'r1'}, {'checkpoint': 'r1'}, lambda path: False).receive == []
-    assert plan({}, {'checkpoint': 'r2'}, {'checkpoint': 'r1'}, lambda path: False).receive == ['checkpoint']
+def test_a_file_of_this_machine_deleted_here_is_deleted_there():
+    # Tune's purge of an old checkpoint, a training version deleted by hand, or a file never recorded: a copy.
+    for last_remote in ({'checkpoint': 'r1'}, {}):
+        result = plan({}, {'checkpoint': 'r1'}, last_remote, lambda path: False)
+        assert result.delete_there == ['checkpoint']
+        assert result.receive == [] and result.delete_here == []
+
+
+def test_another_machines_files_follow_hugging_face():
+    def is_mine(path):
+        return machine_of(path) == 'here'
+
+    result = plan(
+        changed_here={'there/received_deleted': False, 'there/written_by_hand': False, 'there/received_kept': False},
+        remote={'there/received_kept': 'r1', 'there/new': 'r1'},
+        last_remote={'there/received_deleted': 'r1', 'there/received_kept': 'r1'},
+        same_content=lambda path: False,
+        is_mine=is_mine,
+    )
+    assert result.delete_here == ['there/received_deleted']
+    assert result.receive == ['there/new']
+    # Never received (an evaluation written here by hand in another machine's folder): left as it is.
+    assert result.delete_there == [] and result.send == []
 
 
 

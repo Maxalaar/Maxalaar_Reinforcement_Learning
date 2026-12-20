@@ -10,6 +10,9 @@ Each machine sends only its own trainings (experiments/<machine>/), as on Huggin
 once, none sends the same points twice. What was sent, the last iteration of each run, is kept in
 ~/.cache/maxalaar_reinforcement_learning/weights_and_biases/<project>.json. When the curves change
 (curves.definition()), the runs this machine sent are deleted online and sent again in full.
+The project is a copy of each machine's trainings (decided with Beyond_All_Reason_Reinforcement_Learning's user,
+2026-12-15): a run tagged with this machine whose training version is no longer here (deleted by hand) is deleted
+online. No training of this machine here while it has runs online (a script run from the wrong folder) is refused.
 """
 
 import hashlib
@@ -29,6 +32,8 @@ class Sending:
     # Training version (its run name) -> the number of iterations sent (or that would be).
     sent: dict[str, int] = field(default_factory=dict)
     deleted: list[str] = field(default_factory=list)
+    # Runs of this machine whose training version is no longer here: deleted online.
+    removed: list[str] = field(default_factory=list)
 
 
 def _run_identifier(run: str, definition: str) -> str:
@@ -69,11 +74,32 @@ def send(project: str | None = None, machine: str | None = None, dry_run: bool =
             state = {'definition': definition, 'runs': {}}
             save()
 
+    # A copy of this machine: its runs online whose training version is no longer here are deleted.
+    versions = [version for version in curves.trainings() if curves.run_name(version).split('/')[0] == machine]
+    here = {curves.run_name(version) for version in versions}
+    gone = [
+        online_run
+        for online_run in api.runs(f'{entity}/{project}', filters={'tags': {'$in': [machine]}})
+        if online_run.name not in here
+    ]
+    if gone and not here:
+        raise RuntimeError(
+            f'No training of {machine} here while Weights & Biases has {len(gone)}: refused rather than deleted there '
+            f'(run from the folder holding experiments/)'
+        )
+    for online_run in gone:
+        if not dry_run:
+            try:
+                online_run.delete()
+            except wandb.errors.CommError:
+                pass  # already deleted online
+            state.get('runs', {}).pop(online_run.name, None)
+            save()
+        sending.removed.append(online_run.name)
+
     extra = curves.project_curves()
-    for version in curves.trainings():
+    for version in versions:
         run = curves.run_name(version)
-        if run.split('/')[0] != machine:
-            continue
         known = state.get('runs', {}).get(run, {}) if state.get('definition') == definition else {}
         size = curves.results_size(version)
         if known.get('size') == size:

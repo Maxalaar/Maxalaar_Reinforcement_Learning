@@ -12,9 +12,12 @@ Each time:
     1. Hugging Face (synchronization/hugging_face.py): sends what changed here and receives what changed elsewhere:
        curves, parameters, failures, exported policies and evaluations, not the rest of the checkpoints. The repository
        has the layout of experiments/, one folder per machine (experiments/<machine>/...): this machine's is sent, the
-       others' received. The page here (scripts/monitoring.py) then shows the trainings of every machine;
+       others' received. A copy of each machine: what is deleted here (Tune's purged checkpoints, a training version)
+       is deleted there, and the others' deletions here. The page here (scripts/monitoring.py) then shows the trainings
+       of every machine;
     2. Weights & Biases (synchronization/weights_and_biases.py): sends the new iterations of this machine's trainings to
-       the project named like the project folder, the same curves as the page here. Every machine can run it.
+       the project named like the project folder, the same curves as the page here, and deletes the runs of its
+       training versions deleted here. Every machine can run it.
 A failure (network, an account not logged in) is printed and tried again the next time; with --once, it ends the
 script with an error.
 """
@@ -41,16 +44,19 @@ def synchronize_hugging_face(arguments) -> bool:
     disable_progress_bars()  # its bars would fill the log of a synchronization left running
     plan = hugging_face.synchronize(EXPERIMENTS, arguments.repository, arguments.dry_run, arguments.machine)
     verb = 'would be ' if arguments.dry_run else ''
-    _print(f'Hugging Face: {len(plan.send)} files {verb}sent, {len(plan.receive)} {verb}received')
+    _print(
+        f'Hugging Face: {len(plan.send)} files {verb}sent, {len(plan.receive)} {verb}received, '
+        f'{len(plan.delete_there)} {verb}deleted there, {len(plan.delete_here)} {verb}deleted here'
+    )
     if arguments.dry_run:
-        for title, paths in (('sent', plan.send), ('received', plan.receive)):
+        for title, paths in (
+            ('sent', plan.send),
+            ('received', plan.receive),
+            ('deleted there', plan.delete_there),
+            ('deleted here', plan.delete_here),
+        ):
             for path in paths:
                 print(f'  {title}: {path}')
-    if plan.collisions:
-        _print(f'Hugging Face: {len(plan.collisions)} files changed on both sides, left as they are:')
-        for path in plan.collisions:
-            print(f'  {path}')
-        return False
     return True
 
 
@@ -59,6 +65,10 @@ def synchronize_weights_and_biases(arguments) -> bool:
     verb = 'would be ' if arguments.dry_run else ''
     if sending.deleted:
         _print(f'Weights & Biases: the curves changed, {len(sending.deleted)} runs {verb}deleted and sent again')
+    if sending.removed:
+        _print(f'Weights & Biases: {len(sending.removed)} runs {verb}deleted, their training no longer here:')
+        for run in sending.removed:
+            print(f'  {run}')
     _print(f'Weights & Biases: {sum(sending.sent.values())} iterations {verb}sent ({sending.page})')
     for run, iterations in sending.sent.items():
         print(f'  {run}: {iterations}')

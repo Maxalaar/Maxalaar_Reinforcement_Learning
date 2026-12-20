@@ -8,15 +8,23 @@ What is shared (is_synchronized): the curves (result.json, progress.csv), the fa
 (params.json, *.yaml), the exported policies of the checkpoints (checkpoint_*/policies/) and the evaluations
 (evaluations/). The rest of a checkpoint (optimizer, env runners' state) and Tune's state stay on the machine that trains.
 
+The repository is a copy of each machine's folder (decided with Beyond_All_Reason_Reinforcement_Learning's user,
+2026-12-15; before, nothing was ever deleted from it and it kept the policies of every checkpoint Tune purged): each
+machine's folder there is what that machine has, its deletions included (Tune's purge of old checkpoints, a training
+version deleted by hand), and each machine's copy of another's folder is what the repository has. Git's history still
+holds what was deleted there.
+
 Each file is compared on both sides with what it was at the last synchronization (a state kept in
 ~/.cache/maxalaar_reinforcement_learning/experiments_synchronization/):
-    - changed here only: sent; changed there only: received;
-    - changed on both sides (or present on both, different, never synchronized): a collision, left untouched and reported
-      (only possible if another machine took this one's name); a file of another machine is never sent: what changed
-      there is received, what was changed here is overwritten;
-    - deleted here after a synchronization (Tune's purge of old checkpoints): kept on Hugging Face, not received again.
-Nothing is ever deleted from Hugging Face: it keeps every policy ever sent. The commit is made on the revision read
-(parent_commit): if the other machine sent something meanwhile, it is refused, and running again settles it.
+    - this machine's files: what is here wins. New, or changed on either side (not as recorded): sent, unless
+      Hugging Face has the same content; deleted here: deleted there. (Until 2026-12-15 a file changed on both sides was
+      a collision left untouched: Hugging Face changed the identifiers of files already sent, and the curves of a
+      training stopped being sent);
+    - another machine's files: new or changed there: received (what was changed here is overwritten); deleted there
+      after this machine received them: deleted here; never received (written here by hand): left as they are.
+A machine's folder with no shared file here while the repository has some (a script run from the wrong folder) is
+refused rather than deleted there. The commit is made on the revision read (parent_commit): if the other machine sent
+something meanwhile, it is refused, and running again settles it.
 
 Files of the repository at its root (.gitattributes) are ignored.
 """
@@ -54,9 +62,12 @@ def is_synchronized(path: str) -> bool:
 class Plan:
     send: list[str] = field(default_factory=list)
     receive: list[str] = field(default_factory=list)
-    collisions: list[str] = field(default_factory=list)
-    # Same content on both sides without a state yet: only recorded.
+    # This machine's files with the same content on both sides, not as recorded: only recorded.
     record: list[str] = field(default_factory=list)
+    # This machine's files deleted here, to delete there.
+    delete_there: list[str] = field(default_factory=list)
+    # Another machine's files received here, deleted there since.
+    delete_here: list[str] = field(default_factory=list)
 
 
 def plan(
@@ -64,31 +75,32 @@ def plan(
     remote: dict[str, str],
     last_remote: dict[str, str],
     same_content: Callable[[str], bool],
+    is_mine: Callable[[str], bool] = lambda path: True,
 ) -> Plan:
     """What to do with each file.
 
-    changed_here: the shared files of this machine, each with whether it changed since the last synchronization (True
-    when there was none); remote: the shared files on Hugging Face, each with its identifier (its git blob id);
-    last_remote: the identifier of each file at the last synchronization; same_content(path): whether the file here and
-    the one on Hugging Face are the same (asked only when both changed, or both are there without a state).
+    changed_here: the shared files here, each with whether it changed since the last synchronization (True when there
+    was none; False for another machine's); remote: the shared files on Hugging Face, each with its identifier (its git
+    blob id); last_remote: the identifier of each file at the last synchronization; same_content(path): whether the file
+    here and the one on Hugging Face are the same (asked only for this machine's files changed on either side);
+    is_mine(path): whether the file is in this machine's folder.
     """
     result = Plan()
     for path in sorted(changed_here.keys() | remote.keys()):
         known = path in last_remote
-        if path not in remote:
-            result.send.append(path)
+        if not is_mine(path):
+            if path not in remote:
+                if known:
+                    result.delete_here.append(path)  # received, deleted there since
+            elif path not in changed_here or remote[path] != last_remote.get(path):
+                result.receive.append(path)
         elif path not in changed_here:
-            # Deleted here after a synchronization and unchanged there: Hugging Face keeps it.
-            if not (known and remote[path] == last_remote[path]):
-                result.receive.append(path)
-        else:
-            changed_there = not known or remote[path] != last_remote[path]
-            if changed_here[path] and changed_there:
-                (result.record if same_content(path) else result.collisions).append(path)
-            elif changed_here[path]:
-                result.send.append(path)
-            elif changed_there:
-                result.receive.append(path)
+            result.delete_there.append(path)
+        elif path not in remote:
+            result.send.append(path)
+        elif changed_here[path] or not known or remote[path] != last_remote[path]:
+            # This machine's file wins: sent, unless Hugging Face already has the same content.
+            (result.record if same_content(path) else result.send).append(path)
     return result
 
 
@@ -132,7 +144,7 @@ def synchronize(
     repository: "namespace/name", or "name" in the namespace of the account logged in (hf auth login); by default
     "<account>/<project folder>_experiments", the project folder being the one holding experiments/.
     """
-    from huggingface_hub import CommitOperationAdd, HfApi, snapshot_download
+    from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi, snapshot_download
     from huggingface_hub.hf_api import RepoFile
 
     machine = machine or machine_name()
@@ -181,9 +193,13 @@ def synchronize(
         {relative: entry.blob_id for relative, entry in remote_files.items()},
         {relative: known['remote'] for relative, known in state.items()},
         lambda relative: _same_as_remote(local_files[relative], remote_files[relative]),
+        lambda relative: machine_of(relative) == machine,
     )
-    # Only this machine's files are sent (another machine's missing on Hugging Face, removed there, is not sent back).
-    result.send = [relative for relative in result.send if machine_of(relative) == machine]
+    if result.delete_there and not any(machine_of(relative) == machine for relative in local_files):
+        raise RuntimeError(
+            f'{experiments / machine} has no shared file here while Hugging Face has {len(result.delete_there)}: '
+            f'refused rather than deleted there (run from the folder holding experiments/)'
+        )
     if dry_run:
         return result
 
@@ -211,8 +227,18 @@ def synchronize(
                 shutil.move(received / relative, destination)
                 remember(relative, destination, remote_files[relative].blob_id)
 
+        for relative in result.delete_here:
+            path = experiments / relative
+            path.unlink(missing_ok=True)
+            state.pop(relative, None)
+            # Its folders left empty go too, up to the machine's.
+            folder, top = path.parent, experiments / machine_of(relative)
+            while folder != top and folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+                folder = folder.parent
+
         sent = {}
-        if result.send:
+        if result.send or result.delete_there:
             # A copy of each file, so that what is sent is what is recorded even while a training writes it.
             copies = temporary / 'sent'
             operations = []
@@ -224,13 +250,16 @@ def synchronize(
                 operations.append(
                     CommitOperationAdd(path_in_repo=relative, path_or_fileobj=str(copy))
                 )
+            operations += [CommitOperationDelete(path_in_repo=relative) for relative in result.delete_there]
             commit = api.create_commit(
                 repository,
                 operations,
-                commit_message=f'{len(operations)} files from {machine}',
+                commit_message=f'{len(result.send)} files from {machine}, {len(result.delete_there)} deleted',
                 repo_type='dataset',
                 parent_commit=revision,
             )
+            for relative in result.delete_there:
+                state.pop(relative, None)
             new_remote = {
                 entry.path: entry.blob_id
                 for entry in api.list_repo_tree(repository, recursive=True, revision=commit.oid, repo_type='dataset')
