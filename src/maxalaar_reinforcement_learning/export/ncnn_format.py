@@ -350,6 +350,44 @@ def verify_ncnn(
         ncnn_inputs = network.next_inputs(ncnn_inputs, {name: value[None] for name, value in obtained.items()}, 100 + step)
 
 
+def _used_inputs(traced: torch.jit.ScriptModule, number_of_inputs: int) -> list[int]:
+    """The inputs the outputs depend on, by position."""
+    graph = traced.inlined_graph
+    reached, waiting = set(), list(graph.outputs())
+    while waiting:
+        value = waiting.pop()
+        if value.debugName() not in reached:
+            reached.add(value.debugName())
+            waiting.extend(value.node().inputs())
+    inputs = list(graph.inputs())[-number_of_inputs:]  # the module itself comes first
+    return [index for index, value in enumerate(inputs) if value.debugName() in reached]
+
+
+def _restore_unused_inputs(ncnn_param_path: Path, used: list[int], number_of_inputs: int) -> None:
+    """pnnx drops the inputs the network does not use (an observation's key the policy ignores) and numbers the others
+    anew: give every input its blob in<position> back, the unused ones read by no layer."""
+    lines = ncnn_param_path.read_text().splitlines()
+    present = [line.split()[4] for line in lines[2:] if line.split()[:1] == ['Input']]
+    if sorted(present) != sorted(f'in{index}' for index in range(len(used))):
+        raise RuntimeError(f'ncnn export: the inputs {present} in {ncnn_param_path}, {len(used)} expected')
+    if len(used) == number_of_inputs:
+        return
+    names = {f'in{index}': f'in{position}' for index, position in enumerate(used)}
+    layers = []
+    for line in lines[2:]:
+        tokens = line.split()
+        if tokens:
+            last_blob = 4 + int(tokens[2]) + int(tokens[3])
+            tokens[4:last_blob] = [names.get(blob, blob) for blob in tokens[4:last_blob]]
+            if tokens[0] == 'Input':
+                tokens[1] = tokens[4]
+            layers.append(' '.join(tokens))
+    unused = [f'in{position}' for position in range(number_of_inputs) if position not in used]
+    number_layers, number_blobs = (int(count) + len(unused) for count in lines[1].split())
+    added = [f'Input {blob} 0 1 {blob}' for blob in unused]
+    ncnn_param_path.write_text('\n'.join([lines[0], f'{number_layers} {number_blobs}', *added, *layers]) + '\n')
+
+
 def _convert(network: PolicyNetwork, arguments: tuple, ncnn_param_path: Path, ncnn_bin_path: Path) -> None:
     """PyTorch -> TorchScript -> the pnnx program -> ncnn. The program is run here rather than by pnnx.export, which
     imports the Python file the program writes: when the program crashes, that file is cut short and the error says
@@ -362,7 +400,8 @@ def _convert(network: PolicyNetwork, arguments: tuple, ncnn_param_path: Path, nc
     with tempfile.TemporaryDirectory() as temporary_directory:
         temporary = Path(temporary_directory)
         with torch.no_grad():
-            torch.jit.trace(network, arguments).save(str(temporary / 'policy.pt'))
+            traced = torch.jit.trace(network, arguments)
+            traced.save(str(temporary / 'policy.pt'))
         completed = subprocess.run(
             [
                 pnnx.EXEC_PATH, str(temporary / 'policy.pt'), 'inputshape=' + shapes, 'device=cpu', 'fp16=0',
@@ -381,6 +420,7 @@ def _convert(network: PolicyNetwork, arguments: tuple, ncnn_param_path: Path, nc
             f'ncnn export of {type(network.module).__qualname__}: pnnx failed (exit code {completed.returncode}), '
             f'its last lines:\n{last_lines}'
         )
+    _restore_unused_inputs(ncnn_param_path, _used_inputs(traced, len(arguments)), len(arguments))
 
 
 def write_ncnn(module: RLModule, directory: Path) -> list[str]:
