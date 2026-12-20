@@ -12,3 +12,10 @@ try:
     install()
 except Exception as error:
     sys.stderr.write(f"[maxalaar_reinforcement_learning] Could not install the Ray optimizer-restore patch: {error!r}\n")
+
+try:
+    from maxalaar_reinforcement_learning.patches.agent_steps_without_sample import install
+
+    install()
+except Exception as error:
+    sys.stderr.write(f"[maxalaar_reinforcement_learning] Could not install the Ray agent-steps patch: {error!r}\n")
