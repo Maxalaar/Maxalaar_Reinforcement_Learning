@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Tuple, Type
+from typing import Optional, Tuple, Type
 
 from ray.rllib.algorithms.ppo import PPOConfig, PPO
 from ray.rllib.algorithms.appo import APPOConfig, APPO
@@ -10,14 +10,17 @@ from ray.rllib.algorithms import AlgorithmConfig, Algorithm
 from ray.rllib.core import DEFAULT_MODULE_ID
 from ray.rllib.core.rl_module.rl_module import RLModuleSpec
 from ray.rllib.core.rl_module.multi_rl_module import MultiRLModuleSpec
+from ray.tune.registry import register_env
 
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
-from maxalaar_reinforcement_learning.environments.register_environments import register_environment
+from maxalaar_reinforcement_learning.environments.register_environments import environment_creator, register_environment
 
 
 def build_algorithm_configuration(
         experimentation_configuration: ExperimentationConfiguration,
+        version_path: Optional[Path] = None,
 ) -> Tuple[Type[Algorithm], AlgorithmConfig]:
+    """``version_path``: the training's folder, where its league is kept (needed with configuration.league)."""
     reinforcement_learning_configuration = experimentation_configuration.reinforcement_learning_configuration
 
     algorithm: Algorithm
@@ -234,6 +237,10 @@ def build_algorithm_configuration(
         enable_env_runner_and_connector_v2=True,
     )
 
+    # Last: the league's opponents are built from the complete configuration.
+    if reinforcement_learning_configuration.league is not None:
+        _use_league(algorithm_configuration, experimentation_configuration, version_path)
+
     return algorithm, algorithm_configuration
 
 
@@ -258,3 +265,46 @@ def _use_group_critic(algorithm_configuration: AlgorithmConfig, reinforcement_le
     algorithm_configuration.learners(
         learner_config_dict={**algorithm_configuration.learner_config_dict, **learner_options},
     )
+
+
+def _use_league(
+        algorithm_configuration: AlgorithmConfig,
+        experimentation_configuration: ExperimentationConfiguration,
+        version_path: Optional[Path],
+) -> None:
+    """Self-play against earlier checkpoints of the policy (league/)."""
+    from maxalaar_reinforcement_learning.league.league_callback import LeagueCallback
+    from maxalaar_reinforcement_learning.league.league_environment import (
+        LEAGUE_OPTIONS_KEY,
+        USE_LEAGUE_KEY,
+        league_environment_creator,
+    )
+
+    reinforcement_learning_configuration = experimentation_configuration.reinforcement_learning_configuration
+    policies = list(reinforcement_learning_configuration.policies or [])
+    if not reinforcement_learning_configuration.is_multi_agents or len(policies) != 1:
+        raise ValueError(f'league: for multi-agent trainings of one policy, not {policies}')
+    if reinforcement_learning_configuration.algorithm_name not in ('PPO', 'APPO'):
+        raise ValueError(f'league: for PPO and APPO, not {reinforcement_learning_configuration.algorithm_name}')
+    if version_path is None:
+        raise ValueError('league: build_algorithm_configuration needs the version_path of the training')
+    league = reinforcement_learning_configuration.league
+    algorithm_configuration.learners(
+        learner_config_dict={
+            **algorithm_configuration.learner_config_dict,
+            LEAGUE_OPTIONS_KEY: {
+                'directory': str(Path(version_path).resolve() / 'league'),
+                'policy': policies[0],
+                'self_play_share': league.self_play_share,
+                'checkpoint_frequency': league.checkpoint_frequency,
+                'number_checkpoints_to_keep': league.number_checkpoints_to_keep,
+            },
+        },
+    )
+    callback = reinforcement_learning_configuration.callback
+    others = [] if callback is NotProvided else callback if isinstance(callback, list) else [callback]
+    algorithm_configuration.callbacks([*others, LeagueCallback])
+    algorithm_configuration.evaluation(evaluation_config=AlgorithmConfig.overrides(env_config={USE_LEAGUE_KEY: False}))
+    # Under the same name: the trial's folder and the checkpoints keep the environment's.
+    name = experimentation_configuration.environment_name
+    register_env(name, league_environment_creator(environment_creator(name), algorithm_configuration))

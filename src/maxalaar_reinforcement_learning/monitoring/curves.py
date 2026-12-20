@@ -54,6 +54,8 @@ def common_curves(result: dict) -> dict:
         'learning/critic_loss': policy.get('vf_loss'),
         'environment/score': runners.get('episode_return_mean'),
         'environment/length': runners.get('episode_len_mean'),
+        # With a league (league/): against its earlier checkpoint it beats the least. It falls when another one takes its place.
+        'environment/victory_rate_against_hardest_checkpoint': result.get('league', {}).get('victory_rate_against_hardest'),
         'performance/seconds_per_iteration': seconds,
         'performance/environment_steps_per_second': steps / seconds if steps and seconds else None,
         # The machine's memory used, desktop included: Ray's memory monitor kills a worker beyond

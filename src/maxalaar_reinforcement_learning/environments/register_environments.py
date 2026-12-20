@@ -47,7 +47,8 @@ def load_environment_creator(name: str) -> Callable:
     return getattr(importlib.import_module(module_name), attribute)
 
 
-def _lazy_creator(name: str) -> Callable:
+def environment_creator(name: str) -> Callable:
+    """The creator of the environment named ``name``, its module imported when it is called."""
     def create(environment_configuration):
         return load_environment_creator(name)(environment_configuration)
 
@@ -56,7 +57,7 @@ def _lazy_creator(name: str) -> Callable:
 
 def register_environment(name: str):
     """Register ``name`` (an entry of ENVIRONMENTS or a class path) in Ray; its module is imported lazily."""
-    register_env(name=name, env_creator=_lazy_creator(name))
+    register_env(name=name, env_creator=environment_creator(name))
 
 
 def register_environments():

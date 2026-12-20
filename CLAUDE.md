@@ -68,6 +68,18 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   With APPO (GroupCriticAPPOLearner: V-trace once per group, group_importance_ratio) the critic reads the agents'
   observations: no critic_observation in the infos, and group_observation_key_spaces is refused.
 
+- League (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-20; league/): configuration.league =
+  LeagueConfiguration(self_play_share=0.5, checkpoint_frequency=100, number_checkpoints_to_keep=20), the three
+  parameters the user wanted; the rest is constants in the code. The word is "checkpoint" (not snapshot nor copy).
+  self_play_share of the games are self-play; in the others, one group of agents (critic_group in the infos, else every
+  agent is one) is played by a checkpoint of the policy's weights, drawn by (1 - victory rate)^2 (AlphaStar's
+  prioritized fictitious self-play) from version_N/league/ (league.json, <checkpoint>.npz). Full, the league drops the
+  most beaten one, after 20 games against it at least. The opponent is part of the environment (the user's rule):
+  LeagueEnvironment wraps it, registered under its name, and RLlib never sees the opponent's agents (not sampled, not
+  counted in train_batch_size). The evaluation plays without the league. Not for recurrent policies. One curve:
+  environment/victory_rate_against_hardest_checkpoint, a saw-tooth when all goes well (it falls at each new hardest
+  one); it does not measure absolute progress. The folder is not sent to Hugging Face.
+
 - Restarts without a supervisor (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04): only
   train.py and continue_training.py are launched; the configuration
   sets Ray's own options, in full names: ray_memory_usage_threshold (RAY_memory_usage_threshold, set before ray.init),

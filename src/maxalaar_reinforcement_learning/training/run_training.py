@@ -38,7 +38,7 @@ def create_training_version(experimentation_configuration: ExperimentationConfig
 
 
 def start_training(experimentation_configuration: ExperimentationConfiguration, version_path: Path) -> TrainingOutcome:
-    algorithm, algorithm_configuration = build_algorithm_configuration(experimentation_configuration)
+    algorithm, algorithm_configuration = build_algorithm_configuration(experimentation_configuration, version_path)
     tuner = tune.Tuner(
         trainable=algorithm,
         param_space=algorithm_configuration,
@@ -59,7 +59,7 @@ def resume_training(experimentation_configuration: ExperimentationConfiguration,
     # Rebuild the algorithm configuration from the (possibly updated) experimentation
     # configuration file, so config changes made since the run started (e.g. a new
     # callback) are picked up on resume instead of silently reusing the pickled config.
-    algorithm, algorithm_configuration = build_algorithm_configuration(experimentation_configuration)
+    algorithm, algorithm_configuration = build_algorithm_configuration(experimentation_configuration, version_path)
     tuner = tune.Tuner.restore(
         str(version_path),
         trainable=algorithm,

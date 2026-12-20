@@ -11,6 +11,7 @@ from ray.rllib.utils.typing import LearningRateOrSchedule
 from torch.optim import Optimizer
 
 from maxalaar_reinforcement_learning.architectures.dense_ppo import DensePPO
+from maxalaar_reinforcement_learning.configuration.league_configuration import LeagueConfiguration
 
 
 class ReinforcementLearningConfiguration:
@@ -66,6 +67,10 @@ class ReinforcementLearningConfiguration:
         # APPO with group_critic: a group's importance ratio, 'product' (of its acting members' ratios: its joint
         # action's) or 'geometric_mean' (group_critic_appo_learner.py).
         self.group_importance_ratio: str = 'product'
+
+        # League: self-play against earlier checkpoints of the policy too (league/); None: without. PPO or APPO,
+        # multi-agent, one policy.
+        self.league: Optional[LeagueConfiguration] = None
 
         # DQN and APPO
         self.tau: float | _NotProvided = NotProvided

@@ -74,6 +74,7 @@ src/maxalaar_reinforcement_learning/
 ├── connectors/        connectors logging observations and actions
 ├── callbacks/         memory usage callback
 ├── checkpoints/       finding the best checkpoint, reading its configuration
+├── league/            self-play against earlier checkpoints of the policy (configuration.league)
 ├── export/            exported policies: ONNX and ncnn, beside each checkpoint
 ├── patches/           Ray fixes (see below)
 ├── environments/      registry, wrappers, one folder per environment
