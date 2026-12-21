@@ -37,15 +37,24 @@ so a missing optional dependency only affects its own environment.
 ## Usage
 
 Scripts are run from the project root; results go to `experiments/<machine>/<experimentation_name>/`
-(the machine: its host name in lower case).
+(the machine: its host name in lower case), one folder per training holding everything made from it:
+
+```
+experiments/<machine>/<experimentation_name>/
+└── version_N/          a new one at each train.py
+    ├── training/       Tune's experiment folder: configurations, trials, checkpoints
+    └── videos/         record_videos.py
+```
+
+The scripts that look at a trained agent use the configuration's `training_version` (None: the last version) unless
+given `--reinforcement_learning_path` (a `version_N/training` folder, or a training of the older layout
+`reinforcement_learning/base/version_N`).
 
 ```bash
 python scripts/train.py --experimentation_configuration_file configurations/cart_pole/cart_pole.py
-python scripts/continue_training.py \
-    --experimentation_configuration_file configurations/cart_pole/cart_pole.py \
-    --reinforcement_learning_path experiments/<machine>/cart_pole/reinforcement_learning/base/version_0
-python scripts/display_episodes.py --experimentation_configuration_file ... --reinforcement_learning_path ...
-python scripts/record_videos.py --experimentation_configuration_file ... --reinforcement_learning_path ...
+python scripts/continue_training.py --experimentation_configuration_file configurations/cart_pole/cart_pole.py
+python scripts/display_episodes.py --experimentation_configuration_file ...
+python scripts/record_videos.py --experimentation_configuration_file ...
 python scripts/export_policies.py experiments/<machine>/cart_pole --formats onnx ncnn   # beside each checkpoint
 python scripts/monitoring.py                       # every training and this machine's resources on one page here
 python scripts/synchronize.py                      # Hugging Face and Weights & Biases every 10 minutes, see below

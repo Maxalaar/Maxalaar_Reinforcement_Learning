@@ -98,7 +98,6 @@ class FailsOnceAtTheSecondIteration(DefaultCallbacks):
 def test_a_failed_trial_resumes_from_its_last_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     configuration = small_configuration("failure_test")
     configuration.experimentation_storage_path = tmp_path / "failure_test"
-    configuration.reinforcement_learning_storage_path = configuration.experimentation_storage_path / "reinforcement_learning"
     reinforcement_learning = configuration.reinforcement_learning_configuration
     reinforcement_learning.callback = FailsOnceAtTheSecondIteration
     reinforcement_learning.maximum_trial_failures = 1

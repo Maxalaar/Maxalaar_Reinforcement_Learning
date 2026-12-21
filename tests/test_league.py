@@ -188,7 +188,6 @@ def two_teams_configuration(directory: Path, algorithm_name: str, group_critic: 
 
     configuration = ExperimentationConfiguration(experimentation_name="league_test", environment_name="TwoTeams")
     configuration.experimentation_storage_path = directory
-    configuration.reinforcement_learning_storage_path = directory / "reinforcement_learning"
     reinforcement_learning = configuration.reinforcement_learning_configuration
     reinforcement_learning.algorithm_name = algorithm_name
     if algorithm_name == "PPO":

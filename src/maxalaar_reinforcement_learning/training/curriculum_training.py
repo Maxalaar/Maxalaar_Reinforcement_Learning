@@ -3,7 +3,7 @@
 experiments/<machine>/<curriculum name>/version_<k>/
     curriculum_state.json   status of each stage (pending, running, completed), its training and final checkpoint
     curriculum.log          one line per event
-    stage_<number>_<configuration file name>/reinforcement_learning/...   the usual training directories of the stage
+    stage_<number>_<configuration file name>/version_N/training/   the usual training directories of the stage
 
 Stages are numbered from 1, in the order of CurriculumConfiguration.stages.
 """
@@ -110,9 +110,6 @@ def _prepare_stage(
         previous_checkpoint: Optional[Path],
 ) -> None:
     stage.experimentation_storage_path = storage_path
-    stage.videos_path = storage_path / 'videos'
-    stage.video_episodes_storage_path = stage.videos_path / 'episodes'
-    stage.reinforcement_learning_storage_path = storage_path / 'reinforcement_learning'
     reinforcement_learning_configuration = stage.reinforcement_learning_configuration
     reinforcement_learning_configuration.checkpoint_frequency = curriculum_configuration.checkpoint_frequency
     if previous_checkpoint is not None:
