@@ -14,7 +14,6 @@ from ray.tune import CheckpointConfig, FailureConfig, RunConfig
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
 from maxalaar_reinforcement_learning.utilities.check_wandb_api_key_file import check_wandb_api_key_file
-from maxalaar_reinforcement_learning.utilities.save.get_reinforcement_learning_version_number import get_reinforcement_learning_version_number
 
 
 @dataclass
@@ -30,8 +29,7 @@ class TrainingOutcome:
 def create_training_version(experimentation_configuration: ExperimentationConfiguration) -> Path:
     """A new version directory of the training, with the configurations written in it."""
     reinforcement_learning_configuration = experimentation_configuration.reinforcement_learning_configuration
-    storage_path = experimentation_configuration.training_storage_path
-    version_path = storage_path / ('version_' + str(get_reinforcement_learning_version_number(storage_path)))
+    version_path = experimentation_configuration.training_path(experimentation_configuration.next_training_version())
     reinforcement_learning_configuration.to_yaml_file(version_path)
     experimentation_configuration.environment_to_yaml_file(version_path)
     return version_path

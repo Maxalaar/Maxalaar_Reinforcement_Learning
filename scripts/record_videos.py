@@ -11,7 +11,6 @@ from maxalaar_reinforcement_learning.checkpoints.get_checkpoint_algorithm_config
 from maxalaar_reinforcement_learning.environments.register_video_environment_creator import register_video_environment_creator
 from maxalaar_reinforcement_learning.utilities.initialize_ray import initialize_ray
 from maxalaar_reinforcement_learning.utilities.save.get_configuration_class import get_configuration_class
-from maxalaar_reinforcement_learning.utilities.save.get_reinforcement_learning_name import get_reinforcement_learning_name
 
 
 def video_episode_generation(experimentation_configuration: ExperimentationConfiguration, reinforcement_learning_path: Path):
@@ -25,11 +24,10 @@ def video_episode_generation(experimentation_configuration: ExperimentationConfi
     algorithm_configuration = get_checkpoint_algorithm_configuration(best_checkpoints_path)
     algorithm_configuration.env_config.update(experimentation_configuration.video_episodes_generation_configuration.environment_configuration)
 
-    reinforcement_learning_name = get_reinforcement_learning_name(experimentation_configuration, reinforcement_learning_path)
     register_environment(algorithm_configuration.env)  # a class path name is not among the registered ones
     video_environment_name = register_video_environment_creator(
         environment_name=algorithm_configuration.env,
-        video_episodes_storage_path=experimentation_configuration.video_episodes_storage_path / reinforcement_learning_name,
+        video_episodes_storage_path=experimentation_configuration.training_videos_path(reinforcement_learning_path),
     )
 
     algorithm_configuration.environment(

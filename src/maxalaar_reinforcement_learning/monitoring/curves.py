@@ -101,9 +101,12 @@ def definition() -> str:
 
 
 def trainings() -> list[Path]:
-    """Every training version of experiments/ (a folder version_N holding a trial's result.json), curriculum stages
-    included."""
-    return sorted({result.parent.parent for result in EXPERIMENTS.rglob('result.json') if result.parent.parent.name.startswith('version_')})
+    """Every training of experiments/ (Tune's experiment folder holding a trial's result.json: version_N, or
+    version_N/<training> when the versions are at the root of the experimentation), curriculum stages included."""
+    return sorted({
+        result.parent.parent for result in EXPERIMENTS.rglob('result.json')
+        if result.parent.parent.name.startswith('version_') or (result.parent.parent / 'tuner.pkl').exists()
+    })
 
 
 def run_name(version: Path) -> str:

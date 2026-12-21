@@ -26,13 +26,17 @@ class ExperimentationConfiguration:
         # experiments/<machine>/<experimentation>: the machines' experiments side by side (utilities/machine.py).
         self.experimentation_storage_path: Path = experiments_path() / self.experimentation_name
         # The layout of the experimentation: its folders, relative to experimentation_storage_path (an absolute path
-        # places one elsewhere). By default:
+        # places one elsewhere). By default, the version inside the training's folder:
         #     reinforcement_learning/<training_name>/version_N/     the trainings
         #     videos/episodes/<training_name>/version_N/            their videos (scripts/record_videos.py)
+        # with versions_at_root, the version at the root, holding everything made from its training:
+        #     version_N/reinforcement_learning/<training_name>/
+        #     version_N/videos/episodes/<training_name>/
         # A project can lay it out otherwise by changing them (and training_name, '' for no folder).
         self.reinforcement_learning_directory: Path = Path('reinforcement_learning')
         self.videos_directory: Path = Path('videos')
         self.video_episodes_directory: Path = Path('episodes')  # relative to videos_directory
+        self.versions_at_root: bool = False
         # The training the scripts that look at a trained agent use (record_videos, display_episodes,
         # continue_training) when they are given no path: its version number; None: the last version.
         self.training_version: Optional[int] = None
@@ -94,20 +98,57 @@ class ExperimentationConfiguration:
 
     @property
     def training_storage_path(self) -> Path:
-        """The folder of the versions of the configuration's training."""
+        """The folder of the versions of the configuration's training (the default layout)."""
         return self.reinforcement_learning_storage_path / self.reinforcement_learning_configuration.training_name
+
+    # The versions of the training.
+    def version_path(self, version: int) -> Path:
+        """The folder version_N: at the root with versions_at_root, else in the training's folder."""
+        folder = self.experimentation_storage_path if self.versions_at_root else self.training_storage_path
+        return folder / f'version_{version}'
+
+    def training_versions(self) -> list[int]:
+        """The numbers of the existing versions, in order."""
+        folder = self.version_path(0).parent
+        if not folder.is_dir():
+            return []
+        return sorted(
+            int(path.name.removeprefix('version_')) for path in folder.glob('version_*')
+            if path.is_dir() and path.name.removeprefix('version_').isdigit()
+        )
+
+    def next_training_version(self) -> int:
+        versions = self.training_versions()
+        return versions[-1] + 1 if versions else 0
+
+    def training_path(self, version: int) -> Path:
+        """The training of a version (Tune's experiment folder)."""
+        if self.versions_at_root:
+            return (
+                self.version_path(version) / self.reinforcement_learning_directory
+                / self.reinforcement_learning_configuration.training_name
+            )
+        return self.version_path(version)
 
     def training_version_path(self) -> Path:
         """The training of version training_version (the last one when None)."""
         if self.training_version is not None:
-            return self.training_storage_path / f'version_{self.training_version}'
-        versions = sorted(
-            (path for path in self.training_storage_path.glob('version_*') if path.name.removeprefix('version_').isdigit()),
-            key=lambda path: int(path.name.removeprefix('version_')),
-        )
+            return self.training_path(self.training_version)
+        versions = self.training_versions()
         if not versions:
-            raise FileNotFoundError(f'No training in {self.training_storage_path}: train first.')
-        return versions[-1]
+            raise FileNotFoundError(f'No training in {self.version_path(0).parent}: train first.')
+        return self.training_path(versions[-1])
+
+    def training_videos_path(self, training_path: Path) -> Path:
+        """Where the videos of a training go (scripts/record_videos.py)."""
+        training_path = Path(training_path).resolve()
+        if self.versions_at_root:
+            version = training_path.relative_to(self.experimentation_storage_path.resolve()).parts[0]
+            return (
+                self.experimentation_storage_path / version / self.videos_directory / self.video_episodes_directory
+                / self.reinforcement_learning_configuration.training_name
+            )
+        return self.video_episodes_storage_path / training_path.relative_to(self.reinforcement_learning_storage_path.resolve())
 
     def environment_to_yaml_file(self, directory: Path):
         directory.mkdir(parents=True, exist_ok=True)
