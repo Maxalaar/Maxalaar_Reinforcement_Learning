@@ -30,11 +30,21 @@ def resolve_checkpoint_score_criterion(
 
 
 def find_best_reinforcement_learning_checkpoint_path(
-        metric: str,
+        metric: Optional[str],
         mode: str,
         reinforcement_learning_path: Path,
 ):
+    """The best checkpoint for ``metric``; with no metric (checkpoints not ranked), the last one of the training."""
     analysis = ExperimentAnalysis(reinforcement_learning_path)
+
+    if metric is None:
+        trial: Trial = analysis.trials[-1]
+        last_checkpoint: Optional[Checkpoint] = analysis.get_last_checkpoint(trial)
+        if last_checkpoint is None:
+            raise ValueError("Error: 'last_checkpoint' is None. Ray couldn't find any checkpoint.")
+        print('Last checkpoint path : ' + str(last_checkpoint.path))
+        print()
+        return Path(last_checkpoint.path)
 
     best_trial: Trial = analysis.get_best_trial(
         metric=metric,
