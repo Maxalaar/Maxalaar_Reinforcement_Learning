@@ -76,13 +76,17 @@ if __name__ == '__main__':
     parser.add_argument(
         '--reinforcement_learning_path',
         type=str,
-        help="The path of repository with the reinforcement learning checkpoint (e.g., './experiments/<machine>/cartpole/reinforcement_learning/base')"
+        default=None,
+        help="The training version to use (e.g., './experiments/<machine>/cartpole/reinforcement_learning/base/version_0'); default: the configuration's training_version_path()"
     )
 
     arguments = parser.parse_args()
     configuration_class = get_configuration_class(arguments.experimentation_configuration_file)
 
-    reinforcement_learning_path = Path(arguments.reinforcement_learning_path)
+    if arguments.reinforcement_learning_path is None:
+        reinforcement_learning_path = configuration_class.training_version_path()
+    else:
+        reinforcement_learning_path = Path(arguments.reinforcement_learning_path)
     if not reinforcement_learning_path.is_absolute():
         reinforcement_learning_path = Path.cwd() / reinforcement_learning_path
 

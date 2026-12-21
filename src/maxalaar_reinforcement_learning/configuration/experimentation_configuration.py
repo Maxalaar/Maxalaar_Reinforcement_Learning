@@ -25,7 +25,17 @@ class ExperimentationConfiguration:
         self.experimentation_name: str = experimentation_name
         # experiments/<machine>/<experimentation>: the machines' experiments side by side (utilities/machine.py).
         self.experimentation_storage_path: Path = experiments_path() / self.experimentation_name
-        self.videos_path: Path = self.experimentation_storage_path / 'videos'
+        # The layout of the experimentation: its folders, relative to experimentation_storage_path (an absolute path
+        # places one elsewhere). By default:
+        #     reinforcement_learning/<training_name>/version_N/     the trainings
+        #     videos/episodes/<training_name>/version_N/            their videos (scripts/record_videos.py)
+        # A project can lay it out otherwise by changing them (and training_name, '' for no folder).
+        self.reinforcement_learning_directory: Path = Path('reinforcement_learning')
+        self.videos_directory: Path = Path('videos')
+        self.video_episodes_directory: Path = Path('episodes')  # relative to videos_directory
+        # The training the scripts that look at a trained agent use (record_videos, display_episodes,
+        # continue_training) when they are given no path: its version number; None: the last version.
+        self.training_version: Optional[int] = None
 
         self.environment_name: str = environment_name
         self.environment_configuration: dict = environment_configuration
@@ -49,15 +59,55 @@ class ExperimentationConfiguration:
         }
 
         # Reinforcement Learning
-        self.reinforcement_learning_storage_path: Path = self.experimentation_storage_path / 'reinforcement_learning'
         self.reinforcement_learning_configuration: Optional[ReinforcementLearningConfiguration] = ReinforcementLearningConfiguration()
 
         # Video Episodes
-        self.video_episodes_storage_path: Path = self.videos_path / 'episodes'
         self.video_episodes_generation_configuration: Optional[VideoEpisodesGenerationConfiguration] = VideoEpisodesGenerationConfiguration()
 
         # Display Episodes
         self.display_episodes_configuration: Optional[DisplayEpisodesConfiguration] = DisplayEpisodesConfiguration()
+
+    # The paths of the layout, from experimentation_storage_path (assigning one sets its folder).
+    @property
+    def reinforcement_learning_storage_path(self) -> Path:
+        return self.experimentation_storage_path / self.reinforcement_learning_directory
+
+    @reinforcement_learning_storage_path.setter
+    def reinforcement_learning_storage_path(self, path: Path) -> None:
+        self.reinforcement_learning_directory = Path(path)
+
+    @property
+    def videos_path(self) -> Path:
+        return self.experimentation_storage_path / self.videos_directory
+
+    @videos_path.setter
+    def videos_path(self, path: Path) -> None:
+        self.videos_directory = Path(path)
+
+    @property
+    def video_episodes_storage_path(self) -> Path:
+        return self.videos_path / self.video_episodes_directory
+
+    @video_episodes_storage_path.setter
+    def video_episodes_storage_path(self, path: Path) -> None:
+        self.video_episodes_directory = Path(path)
+
+    @property
+    def training_storage_path(self) -> Path:
+        """The folder of the versions of the configuration's training."""
+        return self.reinforcement_learning_storage_path / self.reinforcement_learning_configuration.training_name
+
+    def training_version_path(self) -> Path:
+        """The training of version training_version (the last one when None)."""
+        if self.training_version is not None:
+            return self.training_storage_path / f'version_{self.training_version}'
+        versions = sorted(
+            (path for path in self.training_storage_path.glob('version_*') if path.name.removeprefix('version_').isdigit()),
+            key=lambda path: int(path.name.removeprefix('version_')),
+        )
+        if not versions:
+            raise FileNotFoundError(f'No training in {self.training_storage_path}: train first.')
+        return versions[-1]
 
     def environment_to_yaml_file(self, directory: Path):
         directory.mkdir(parents=True, exist_ok=True)
