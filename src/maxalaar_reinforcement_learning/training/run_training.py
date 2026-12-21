@@ -30,7 +30,7 @@ class TrainingOutcome:
 def create_training_version(experimentation_configuration: ExperimentationConfiguration) -> Path:
     """A new version directory of the training, with the configurations written in it."""
     reinforcement_learning_configuration = experimentation_configuration.reinforcement_learning_configuration
-    storage_path = experimentation_configuration.reinforcement_learning_storage_path / reinforcement_learning_configuration.training_name
+    storage_path = experimentation_configuration.training_storage_path
     version_path = storage_path / ('version_' + str(get_reinforcement_learning_version_number(storage_path)))
     reinforcement_learning_configuration.to_yaml_file(version_path)
     experimentation_configuration.environment_to_yaml_file(version_path)
@@ -86,7 +86,9 @@ def _run_configuration(experimentation_configuration: ExperimentationConfigurati
         check_wandb_api_key_file(experimentation_configuration.wandb_api_key_file_path)
         callbacks.append(
             WandbLoggerCallback(
-                project='Clustering_Agent_Latent_Space',
+                # Named like the project folder (the one holding experiments/), as the project of
+                # synchronization/weights_and_biases.py and the Hugging Face repository <project folder>_experiments.
+                project=Path.cwd().name,
                 api_key_file=str(experimentation_configuration.wandb_api_key_file_path),
                 log_config=True,
             )
