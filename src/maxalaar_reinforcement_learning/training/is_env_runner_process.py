@@ -6,6 +6,10 @@ def is_env_runner_process() -> bool:
     # per-policy RLModuleSpec is provided (e.g. via `initialization_checkpoint_path`,
     # which sets `load_state_path`), leaving it False on EnvRunners too. Ray's own actor
     # task name, unlike RLlib's flag, always correctly reflects which actor is running.
+    if not ray.is_initialized():
+        # Out of Ray (a module built from a checkpoint by another program): not an EnvRunner. Without this test,
+        # ray.get_runtime_context() would start a local Ray cluster.
+        return False
     runtime_context = ray.get_runtime_context()
     get_task_function_name = getattr(runtime_context, 'get_task_function_name', None)
     if get_task_function_name is None:
