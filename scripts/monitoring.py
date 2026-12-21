@@ -8,8 +8,8 @@ What it does:
     1. reads the results of every training in experiments/ (only what changed since the last time) and writes its
        curves (monitoring/curves.py), and only them, into ~/.cache/maxalaar_reinforcement_learning/monitoring/<project
        folder>/logs/: one TensorBoard run per training version, named by its path in experiments/ (<machine>/
-       <experimentation>/version_N/training, or <experimentation>/<training>/version_N for the older layout), one
-       event file each, appended to;
+       <experimentation>/<training>/version_N/training, or <experimentation>/<training>/version_N for the older
+       layout), one event file each, appended to;
     2. measures this machine every --resources_seconds (5 by default): processor, memory, and each NVIDIA graphics
        processor and its memory, written to the run machine/<host name> (section MACHINE_SECTION), kept from one
        launch to the next (the history of a night shows) and never sent elsewhere;

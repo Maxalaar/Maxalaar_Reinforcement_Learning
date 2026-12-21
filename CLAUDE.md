@@ -14,11 +14,12 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 - experiments/<machine>/<experimentation>/... (decided with Beyond_All_Reason_Reinforcement_Learning's user,
   2026-12-04; utilities/machine.py): the first level is the machine, its host name in lower case, so that the
   machines' experiments sit side by side and are shared without overlapping (synchronize.py).
-- Then one folder per training, holding everything made from it: <experimentation>/version_N/training/ (Tune's
-  experiment folder), version_N/videos/; projects add their own folders in version_N/ (the user's choice,
-  2026-12-21; before: reinforcement_learning/<training_name>/version_N/ and videos/episodes/..., still readable
-  through an explicit path). Every path from ExperimentationConfiguration's methods (version_path, training_path,
-  training_version_path, training_videos_path); training_name no longer exists.
+- Then <training_name>/ ('base', a family of trainings) and version_N/ (a run, a small variation of it), holding
+  everything made from that training: <experimentation>/<training_name>/version_N/training/ (Tune's experiment
+  folder), .../version_N/videos/; projects add their own folders in version_N/ (the user's choice, 2026-12-21;
+  before: reinforcement_learning/<training_name>/version_N/ and videos/episodes/..., still readable through an
+  explicit path). Every path from ExperimentationConfiguration's methods (version_path, training_path,
+  training_version_path, training_videos_path).
 - Configuration files define a variable named like the file (`get_configuration_class` relies on it).
 
 ## Decisions

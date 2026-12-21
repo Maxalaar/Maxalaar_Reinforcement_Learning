@@ -25,10 +25,11 @@ class ExperimentationConfiguration:
         self.experimentation_name: str = experimentation_name
         # experiments/<machine>/<experimentation>: the machines' experiments side by side (utilities/machine.py).
         self.experimentation_storage_path: Path = experiments_path() / self.experimentation_name
-        # The layout of the experimentation: one folder per version of its training, holding everything made from it
-        # (the projects that use the trained agent add their own folders there):
-        #     version_N/training/     the training (Tune's experiment folder: configurations, trials, checkpoints)
-        #     version_N/videos/       its videos (scripts/record_videos.py)
+        # The layout of the experimentation: a folder per family of trainings (training_name, 'base' by default), then
+        # one per run of it, holding everything made from that training (the projects that use the trained agent add
+        # their own folders there):
+        #     <training_name>/version_N/training/     the training (Tune's experiment folder: configurations, trials...)
+        #     <training_name>/version_N/videos/       its videos (scripts/record_videos.py)
         # The folders' names, relative to version_N/.
         self.training_directory: Path = Path('training')
         self.videos_directory: Path = Path('videos')
@@ -67,16 +68,21 @@ class ExperimentationConfiguration:
         self.display_episodes_configuration: Optional[DisplayEpisodesConfiguration] = DisplayEpisodesConfiguration()
 
     # The versions of the training, from experimentation_storage_path.
+    @property
+    def training_family_path(self) -> Path:
+        """<training_name>/: the versions of the configuration's training."""
+        return self.experimentation_storage_path / self.reinforcement_learning_configuration.training_name
+
     def version_path(self, version: int) -> Path:
-        """The folder version_N, holding everything made from that training."""
-        return self.experimentation_storage_path / f'version_{version}'
+        """The folder <training_name>/version_N, holding everything made from that training."""
+        return self.training_family_path / f'version_{version}'
 
     def training_versions(self) -> list[int]:
         """The numbers of the existing versions, in order."""
-        if not self.experimentation_storage_path.is_dir():
+        if not self.training_family_path.is_dir():
             return []
         return sorted(
-            int(path.name.removeprefix('version_')) for path in self.experimentation_storage_path.glob('version_*')
+            int(path.name.removeprefix('version_')) for path in self.training_family_path.glob('version_*')
             if path.is_dir() and path.name.removeprefix('version_').isdigit()
         )
 
@@ -94,7 +100,7 @@ class ExperimentationConfiguration:
             return self.training_path(self.training_version)
         versions = self.training_versions()
         if not versions:
-            raise FileNotFoundError(f'No training in {self.experimentation_storage_path}: train first.')
+            raise FileNotFoundError(f'No training in {self.training_family_path}: train first.')
         return self.training_path(versions[-1])
 
     def training_videos_path(self, training_path: Path) -> Path:

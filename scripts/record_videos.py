@@ -75,7 +75,7 @@ if __name__ == '__main__':
         '--reinforcement_learning_path',
         type=str,
         default=None,
-        help="The training version to use (e.g., './experiments/<machine>/cartpole/version_0/training'); default: the configuration's training_version_path()"
+        help="The training version to use (e.g., './experiments/<machine>/cartpole/base/version_0/training'); default: the configuration's training_version_path()"
     )
 
     arguments = parser.parse_args()

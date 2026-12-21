@@ -37,17 +37,19 @@ so a missing optional dependency only affects its own environment.
 ## Usage
 
 Scripts are run from the project root; results go to `experiments/<machine>/<experimentation_name>/`
-(the machine: its host name in lower case), one folder per training holding everything made from it:
+(the machine: its host name in lower case), one folder per family of trainings, then one per run holding everything
+made from it:
 
 ```
 experiments/<machine>/<experimentation_name>/
-└── version_N/          a new one at each train.py
-    ├── training/       Tune's experiment folder: configurations, trials, checkpoints
-    └── videos/         record_videos.py
+└── <training_name>/        'base' by default: a family of trainings
+    └── version_N/          a new one at each train.py: a run, a small variation of the family
+        ├── training/       Tune's experiment folder: configurations, trials, checkpoints
+        └── videos/         record_videos.py
 ```
 
 The scripts that look at a trained agent use the configuration's `training_version` (None: the last version) unless
-given `--reinforcement_learning_path` (a `version_N/training` folder, or a training of the older layout
+given `--reinforcement_learning_path` (a `<training_name>/version_N/training` folder, or a training of the older layout
 `reinforcement_learning/base/version_N`).
 
 ```bash

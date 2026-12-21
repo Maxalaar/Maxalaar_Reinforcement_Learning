@@ -17,6 +17,9 @@ from maxalaar_reinforcement_learning.configuration.league_configuration import L
 class ReinforcementLearningConfiguration:
     def __init__(self, algorithm_name: str = 'PPO'):
         # Generale
+        # The family of trainings in the experimentation (experiments/<machine>/<experimentation>/<training_name>/),
+        # whose runs, small variations of it, are numbered version_N.
+        self.training_name: str = 'base'
         self.algorithm_name: str = algorithm_name
 
         # Framework

@@ -3,7 +3,7 @@
 experiments/<machine>/<curriculum name>/version_<k>/
     curriculum_state.json   status of each stage (pending, running, completed), its training and final checkpoint
     curriculum.log          one line per event
-    stage_<number>_<configuration file name>/version_N/training/   the usual training directories of the stage
+    stage_<number>_<configuration file name>/base/version_N/training/   the usual training directories of the stage
 
 Stages are numbered from 1, in the order of CurriculumConfiguration.stages.
 """
