@@ -118,6 +118,8 @@ class LeagueEnvironment(MultiAgentEnv):
         if self._checkpoint is not None:
             action_dict = {**action_dict, **self._opponent.actions(*self._opponent_view)}
         observations, rewards, terminations, truncations, infos = self.environment.step(action_dict)
+        if self._checkpoint is not None:
+            self._place_new_agents(observations, infos)
         for agent, reward in rewards.items():
             self._returns[agent] += reward
         ended = {agent for ends in (terminations, truncations) for agent, end in ends.items() if end}
@@ -131,6 +133,14 @@ class LeagueEnvironment(MultiAgentEnv):
 
     def close(self):
         self.environment.close()
+
+    def _place_new_agents(self, observations: dict, infos: dict) -> None:
+        """The agents that appear during the game (a unit just built) play for the side of their group."""
+        for agent in observations:
+            if agent not in self._groups:
+                self._groups[agent] = infos.get(agent, {}).get(GROUP_INFORMATION_KEY, agent)
+                if self._groups[agent] != self._policy_group:
+                    self._opponent_agents.add(agent)
 
     def _play_against(self, name: str, weights: dict, observations: dict, infos: dict) -> None:
         self._groups = {agent: infos.get(agent, {}).get(GROUP_INFORMATION_KEY, agent) for agent in observations}

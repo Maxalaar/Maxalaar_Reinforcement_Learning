@@ -116,6 +116,38 @@ def test_the_agents_of_the_checkpoint_are_never_seen(tmp_path: Path):
     assert environment.league_outcome == ("checkpoint", 0.5)
 
 
+def test_the_agents_that_appear_during_a_game_play_for_their_side(tmp_path: Path):
+    class Growing(TwoTeams):
+        """One more agent on each side at the fifth step."""
+
+        def reset(self, *, seed=None, options=None):
+            self.agents = ["a1", "a2", "b1", "b2"]
+            return super().reset()
+
+        def step(self, actions):
+            step = super().step(actions)
+            if self.time != 5:
+                return step
+            self.agents = [*self.agents, "a3", "b3"]
+            observations, infos = self._state()
+            return observations, *step[1:4], infos
+
+    League(tmp_path).add("checkpoint", WEIGHTS)
+    environment = LeagueEnvironment(Growing(), tmp_path, 0.0, lambda environment: ScriptedOpponent())
+    for _ in range(10):
+        observations, _ = environment.reset()
+        side = {agent[0] for agent in observations}
+        assert len(side) == 1
+        over = False
+        while not over:
+            # Growing checks that the checkpoint plays the new agent of its side.
+            observations, _, terminations, _, _ = environment.step(dict.fromkeys(observations, 0))
+            assert {agent[0] for agent in observations} == side == {agent[0] for agent in environment.agents}
+            over = terminations["__all__"]
+        assert len(observations) == 3
+        assert environment.league_outcome == ("checkpoint", 0.0)
+
+
 def test_the_share_of_self_play_is_respected(tmp_path: Path):
     League(tmp_path).add("checkpoint", WEIGHTS)
     for share in (0.0, 0.3, 1.0):
