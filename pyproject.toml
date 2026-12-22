@@ -24,21 +24,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# pip install -e ".[export,box2d]" ... ; "all-environments" installs every environment below.
+# pip install -e ".[export,atari]" ...
 # scripts/export_policies.py, export_policies_at_checkpoint: ONNX (onnx, onnxscript, onnxruntime), ncnn (pnnx, ncnn)
 export = ["onnx", "onnxscript", "onnxruntime", "pnnx", "ncnn"]
-box2d = ["Box2D"]                          # LunarLander, BipedalWalker, CarRacing
-mujoco = ["gymnasium[mujoco]"]             # Ant
 atari = ["ale-py"]
-flappy-bird = ["flappy-bird-gymnasium"]
-tetris = ["tetris-gymnasium"]
-mini-grid = ["minigrid"]
-vizdoom = ["vizdoom"]
-godot = ["godot-rl"]                       # Godot environments, Cubeball
-rocket-league = ["rlgym[all]"]
-all-environments = [
-    "maxalaar-reinforcement-learning[box2d,mujoco,atari,flappy-bird,tetris,mini-grid,vizdoom,godot,rocket-league]",
-]
 development = ["ruff", "basedpyright", "pytest"]
 # scripts/synchronize.py: experiments/ shared between machines through Hugging Face (and sent to Weights & Biases,
 # already a dependency)
@@ -61,10 +50,6 @@ src = ["src"]
 [tool.ruff.lint]
 # Only real errors for now: the code comes from the thesis repository as is.
 select = ["E9", "F63", "F7", "F82"]
-
-[tool.ruff.lint.per-file-ignores]
-# Already broken in the thesis repository: LatentSpace2DVisualizer is defined nowhere.
-"src/maxalaar_reinforcement_learning/environments/slime_volley/play.py" = ["F821"]
 
 [tool.basedpyright]
 include = ["src", "scripts", "tests"]

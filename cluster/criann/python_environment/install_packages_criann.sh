@@ -9,6 +9,6 @@ export PATH=$PATH:~/packages/$PROJECTNAME/
 pip install --upgrade pip
 
 # Dependencies are listed in pyproject.toml; add the environments needed on the cluster as extras.
-pip install --user --no-cache-dir -e ".[box2d,mujoco,atari,flappy-bird,tetris]"
+pip install --user --no-cache-dir -e ".[atari]"
 # Ray optimizer-restore patch (see README).
 python3 scripts/install_ray_patch.py

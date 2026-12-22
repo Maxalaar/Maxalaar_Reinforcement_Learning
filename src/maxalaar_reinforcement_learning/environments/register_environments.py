@@ -1,9 +1,10 @@
 """Environment names usable in an ExperimentationConfiguration, registered in Ray.
 
 Each name points to "module:attribute" and the module is only imported when an environment is created,
-so an environment whose optional dependencies are not installed (VizDoom, Rocket League, Godot...) does not
-prevent the others from working. Install them with the extras of pyproject.toml, for example
-`pip install -e ".[vizdoom]"`.
+so an environment whose optional dependencies are not installed does not prevent the others from working (Atari:
+`pip install -e ".[atari]"`). Only CartPole (the tests) and Atari (Atari_Explainability) are here; the thesis's other
+environments (LunarLander, VizDoom, Rocket League, Slime Volley...) stay in its archive,
+/media/SSD_1To/Programing_Projects/Python/Clustering_Agent_Latent_Space.
 
 An environment of another package needs no entry: its class path ("package.module.Class") is a valid name, registered
 by register_environment when an algorithm is built (build_algorithm_configuration) or a checkpoint is watched.
@@ -16,23 +17,7 @@ from ray.tune.registry import register_env
 
 ENVIRONMENTS: dict[str, str] = {
     'CartPoleRllib': 'maxalaar_reinforcement_learning.environments.cart_pole.cart_pole:CartPole',
-    'LunarLanderRllib': 'maxalaar_reinforcement_learning.environments.lunar_lander.lunar_lander:LunarLander',
-    'FlappyBirdRllib': 'maxalaar_reinforcement_learning.environments.flappy_bird.flappy_bird:FlappyBird',
-    'BipedalWalkerRllib': 'maxalaar_reinforcement_learning.environments.bipedal_walker.bipedal_walker:BipedalWalker',
-    'AntRllib': 'maxalaar_reinforcement_learning.environments.ant.ant:Ant',
-    'TaxiRllib': 'maxalaar_reinforcement_learning.environments.taxi.taxi:Taxi',
-    'PongSurvivor': 'maxalaar_reinforcement_learning.environments.pong_survivor.pong_survivor:PongSurvivor',
-    'TetrisRllib': 'maxalaar_reinforcement_learning.environments.tetris.tetris:Tetris',
     'AtariRllib': 'maxalaar_reinforcement_learning.environments.atari.atari:Atari',
-    'SlimeVolleyRllib': 'maxalaar_reinforcement_learning.environments.slime_volley.slime_volley:SlimeVolley',
-    'CarRacingRllib': 'maxalaar_reinforcement_learning.environments.car_racing.car_racing:CarRacing',
-    'MiniGridRllib': 'maxalaar_reinforcement_learning.environments.mini_grid.mini_grid:MiniGrid',
-    'CraftiumRllib': 'maxalaar_reinforcement_learning.environments.craftium.craftium:make_craftium',
-    'ViZDoomRllib': 'maxalaar_reinforcement_learning.environments.vizdoom.vizdoom:ViZDoom',
-    'GogotRllib': 'maxalaar_reinforcement_learning.environments.godot.godot:Gogot',
-    'RocketLeague': 'maxalaar_reinforcement_learning.environments.rocket_league.rocket_league:RocketLeague',
-    # Separate packages, installed on their own.
-    'Cubeball': 'cubeball:Cubeball',
 }
 
 

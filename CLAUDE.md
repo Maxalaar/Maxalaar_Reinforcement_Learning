@@ -24,7 +24,9 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 
 ## Decisions
 - Environments are lazily imported through `environments/register_environments.py` (name -> "module:attribute");
-  optional dependencies are pyproject extras.
+  optional dependencies are pyproject extras. Only CartPole (the tests) and Atari (Atari_Explainability) are kept
+  (the user's choice, 2026-12-22); the thesis's other environments stay in Clustering_Agent_Latent_Space, fetched
+  from there when needed.
 - The Ray optimizer-restore patch is installed by a .pth file (`scripts/install_ray_patch.py`), not by
   `ray.init(runtime_env=...)`: the user chose to avoid per-actor setup cost. sitecustomize.py does not work with
   conda's Python 3.13, which ships one.
@@ -120,4 +122,3 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 - Machine profiles (resources separate from experiments) not done yet; only the cart_pole configurations
   were migrated; cluster/criann scripts updated but not run.
 - Lint is limited to real errors (pyproject [tool.ruff.lint]) because the code comes as is from the thesis.
-- environments/slime_volley/play.py uses LatentSpace2DVisualizer, defined nowhere (already broken in the thesis).

@@ -18,20 +18,10 @@ python scripts/install_ray_patch.py         # once per environment, see "Ray pat
 On NixOS, OpenCV (imported by Ray) needs `libgthread`, which pip packages cannot find on their own:
 `conda install -n Maxalaar_Reinforcement_Learning glib` provides it.
 
-Environments with extra dependencies are optional extras, installed only when needed:
-
-| Extra | Environments |
-|---|---|
-| `box2d` | LunarLander, BipedalWalker, CarRacing |
-| `mujoco` | Ant |
-| `atari` | Atari |
-| `flappy-bird`, `tetris`, `mini-grid`, `vizdoom` | the environment of the same name |
-| `godot` | Godot environments |
-| `rocket-league` | Rocket League (rlgym) |
-| `all-environments` | all of the above |
-
-Cubeball is a separate package: `pip install -e /media/SSD_1To/Programing_Projects/Python/Cubeball_Environment`.
-Environments are registered by name in `environments/register_environments.py` and imported only when used,
+Two environments only: CartPole (the tests) and Atari (the `atari` extra, `pip install -e ".[atari]"`). The thesis's
+others (LunarLander, VizDoom, Rocket League, Slime Volley...) stay in its archive, Clustering_Agent_Latent_Space; an
+environment of another package is named by its class path ("package.module.Class"). Environments are registered by
+name in `environments/register_environments.py` and imported only when used,
 so a missing optional dependency only affects its own environment.
 
 ## Usage
