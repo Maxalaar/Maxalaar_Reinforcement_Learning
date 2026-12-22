@@ -105,7 +105,11 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
 - Monitoring (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-10): the curves are defined once
   (monitoring/curves.py: chosen curves, sections ranked by SECTIONS since TensorBoard sorts them by name). Two scripts:
   scripts/monitoring.py, the page here (TensorBoard, one event file per training version appended to; and this
-  machine's resources every 5 s, run machine/<host>, since 2026-12-15: system_resource_monitoring.py merged in);
+  machine's resources every 5 s, run machine/<host>, since 2026-12-15: system_resource_monitoring.py merged in; the
+  graphics processors' power since 2026-12-22); its core is monitoring/page.py (2026-12-22), so that another project
+  adds its own runs to the page: show(updates=[...]) calls its functions at each refresh, they write with
+  append_events() in runs of their own, and update_logs() deletes only the runs it wrote (Maxalaar_Explainability's
+  scripts/monitoring.py: the explainability stages);
   scripts/synchronize.py, everything that leaves the machine, in a loop (--period_seconds, 600): Hugging Face, then
   Weights & Biases (synchronization/weights_and_biases.py: this machine's trainings only, as on Hugging Face, so
   every machine can run it; the runs it sent are deleted and sent again when curves.definition() changes). Pure
