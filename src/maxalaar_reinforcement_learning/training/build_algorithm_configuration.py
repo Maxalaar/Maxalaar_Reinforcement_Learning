@@ -1,3 +1,4 @@
+import functools
 from pathlib import Path
 from typing import Optional, Tuple, Type
 
@@ -230,6 +231,9 @@ def build_algorithm_configuration(
     # Callbacks
     if reinforcement_learning_configuration.callback is not NotProvided:
         algorithm_configuration.callbacks(reinforcement_learning_configuration.callback)
+    if reinforcement_learning_configuration.checkpoint_score_attribute is not None:
+        algorithm_configuration.callbacks(on_train_result=functools.partial(
+            report_checkpoint_score, score_attribute=reinforcement_learning_configuration.checkpoint_score_attribute))
 
     # New API Stack
     algorithm_configuration.api_stack(
@@ -242,6 +246,19 @@ def build_algorithm_configuration(
         _use_league(algorithm_configuration, experimentation_configuration, version_path)
 
     return algorithm, algorithm_configuration
+
+
+def report_checkpoint_score(score_attribute: str, result: dict, **_) -> None:
+    """Copy the checkpoint score (a nested metric, e.g. 'evaluation/env_runners/episode_return_mean') to the top
+    level of the iteration's result, under that same name: Tune looks the score up there only, without flattening the
+    result, and with the score missing it silently keeps the last checkpoints instead of the best ones. Nothing before
+    the metric exists (before the first evaluation)."""
+    value = result
+    for key in score_attribute.split('/'):
+        if not isinstance(value, dict) or key not in value:
+            return
+        value = value[key]
+    result[score_attribute] = value
 
 
 def _use_group_critic(algorithm_configuration: AlgorithmConfig, reinforcement_learning_configuration) -> None:

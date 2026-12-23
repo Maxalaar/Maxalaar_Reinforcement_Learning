@@ -4,6 +4,7 @@ They start Ray and train for real (about a minute in total); the learner uses th
 which is where restoring the optimizer state used to crash (see patches/).
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -18,7 +19,10 @@ from ray.rllib.algorithms.callbacks import DefaultCallbacks
 
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.environments.register_environments import register_environments
-from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
+from maxalaar_reinforcement_learning.training.build_algorithm_configuration import (
+    build_algorithm_configuration,
+    report_checkpoint_score,
+)
 from maxalaar_reinforcement_learning.training.run_training import create_training_version, start_training
 from maxalaar_reinforcement_learning.utilities.initialize_ray import initialize_ray
 from maxalaar_reinforcement_learning.utilities.machine import machine_name
@@ -118,6 +122,39 @@ def test_a_failed_trial_resumes_from_its_last_checkpoint(tmp_path: Path, monkeyp
     assert (tmp_path / "failed").exists(), "the trial did not fail"
     assert outcome.error is None
     assert outcome.last_result["training_iteration"] == 3
+
+
+def test_the_checkpoint_score_is_reported_at_the_top_level():
+    result = {"evaluation": {"env_runners": {"episode_return_mean": 3.0}}}
+    report_checkpoint_score("evaluation/env_runners/episode_return_mean", result)
+    assert result["evaluation/env_runners/episode_return_mean"] == 3.0
+    before_the_first_evaluation = {"env_runners": {}}
+    report_checkpoint_score("evaluation/env_runners/episode_return_mean", before_the_first_evaluation)
+    assert before_the_first_evaluation == {"env_runners": {}}
+
+
+# Tune looks the checkpoint score up at the top level of the result, unflattened: without report_checkpoint_score,
+# it silently kept the last checkpoints instead of the best ones (2026-12-23).
+def test_the_best_checkpoints_are_kept(tmp_path: Path):
+    configuration = small_configuration("best_checkpoints_test")
+    configuration.experimentation_storage_path = tmp_path / "best_checkpoints_test"
+    reinforcement_learning = configuration.reinforcement_learning_configuration
+    reinforcement_learning.number_checkpoint_to_keep = 2
+    reinforcement_learning.stopping_criterion = {"training_iteration": 6}
+    initialize_ray(configuration)
+    try:
+        register_environments()
+        outcome = start_training(configuration, create_training_version(configuration))
+    finally:
+        ray.shutdown()
+    assert outcome.error is None
+    (trial,) = outcome.version_path.glob("PPO_*")
+    results = [json.loads(line) for line in (trial / "result.json").read_text().splitlines()]
+    scores = [result["evaluation"]["env_runners"]["episode_return_mean"] for result in results]
+    # checkpoint_00000k: iteration k + 1. The two best are kept, and the last one too.
+    best = sorted(range(len(scores)), key=lambda index: scores[index])[-2:]
+    expected = {f"checkpoint_{index:06d}" for index in [*best, len(scores) - 1]}
+    assert {path.name for path in trial.glob("checkpoint_*")} == expected
 
 
 def run_script(name: str, *arguments: str, working_directory: Path) -> subprocess.CompletedProcess:
