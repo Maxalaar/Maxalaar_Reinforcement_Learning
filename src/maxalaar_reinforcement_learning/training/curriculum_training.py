@@ -11,7 +11,7 @@ Stages are numbered from 1, in the order of CurriculumConfiguration.stages.
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import ray
 
@@ -117,7 +117,7 @@ def _prepare_stage(
         reinforcement_learning_configuration.initialization_checkpoint_path = previous_checkpoint
 
 
-def _stage_completed(criterion: Optional[dict], outcome: TrainingOutcome) -> bool:
+def _stage_completed(criterion: Optional[dict | Callable], outcome: TrainingOutcome) -> bool:
     return (
         outcome.error is None
         and outcome.last_checkpoint_path is not None

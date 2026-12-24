@@ -141,7 +141,9 @@ class ReinforcementLearningConfiguration:
         self.use_wandb: bool = False
 
         # Stopping Criterion
-        self.stopping_criterion: Optional[dict] = None
+        # Tune's: the values to reach ({'training_iteration': 100}), or a function (trial_id, result) -> bool, which gets
+        # the result nested from Tune and flattened ('env_runners/episode_return_mean') at the end of a curriculum stage.
+        self.stopping_criterion: Optional[Dict | Callable] = None
 
         # Initialization from previous checkpoint (transfer learning)
         self.initialization_checkpoint_path: Optional[Path] = None

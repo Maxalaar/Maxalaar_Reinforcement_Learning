@@ -19,6 +19,7 @@ import torch
 from maxalaar_reinforcement_learning.configuration.curriculum_configuration import CurriculumConfiguration
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.training.curriculum_training import check_stages, curriculum_training
+from maxalaar_reinforcement_learning.training.run_training import stopping_criterion_reached
 from maxalaar_reinforcement_learning.utilities.machine import machine_name
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -124,3 +125,12 @@ def test_stages_must_end_and_share_their_architecture():
         check_stages(curriculum, [stage(None), stage(None)])
     with pytest.raises(ValueError, match="architecture_configuration"):
         check_stages(curriculum, [stage({"training_iteration": 1}), stage(None, hidden_layers=(64,))])
+
+
+def test_a_stopping_criterion_can_be_a_function():
+    def criterion(trial_id, result):
+        return result['training_iteration'] >= 3
+
+    assert stopping_criterion_reached(criterion, {'training_iteration': 3})
+    assert not stopping_criterion_reached(criterion, {'training_iteration': 2})
+    assert not stopping_criterion_reached(criterion, None)

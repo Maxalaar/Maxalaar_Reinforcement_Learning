@@ -5,7 +5,7 @@ Ray must be initialized by the caller (utilities/initialize_ray.py), and the env
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from ray import tune
 from ray.air.integrations.wandb import WandbLoggerCallback
@@ -69,10 +69,13 @@ def resume_training(experimentation_configuration: ExperimentationConfiguration,
     return _fit(tuner, version_path)
 
 
-def stopping_criterion_reached(stopping_criterion: Optional[dict], result: Optional[dict]) -> bool:
-    """Whether ``result`` meets every value of the (Tune) stopping criterion; never for a training without one."""
+def stopping_criterion_reached(stopping_criterion: Optional[dict | Callable], result: Optional[dict]) -> bool:
+    """Whether ``result`` meets every value of the (Tune) stopping criterion, or the function given instead says so;
+    never for a training without one."""
     if not stopping_criterion or not result:
         return False
+    if callable(stopping_criterion):
+        return bool(stopping_criterion('', result))
     return all(key in result and result[key] >= value for key, value in stopping_criterion.items())
 
 
