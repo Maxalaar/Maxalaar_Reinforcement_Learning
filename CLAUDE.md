@@ -73,6 +73,8 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   minibatch refers to. The module then needs the critic's observation space apart (its model_config).
   configuration.group_observation_key_spaces: keys the environment leaves out of the agents' observations, in the
   critic's input only; put back for the policy (AddGroupObservationKeys, then GroupCriticLearner from the table).
+  configuration.number_critic_only_iterations (PPO, 2026-12-24): the first iterations train the critic only, for a start
+  from a checkpoint in a game whose rewards or rules changed; not started again by a resumed training.
   With APPO (GroupCriticAPPOLearner: V-trace once per group, group_importance_ratio) the critic reads the agents'
   observations: no critic_observation in the infos, and group_observation_key_spaces is refused.
 

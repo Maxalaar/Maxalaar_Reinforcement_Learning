@@ -346,3 +346,54 @@ def test_a_training_resumed_after_a_failure_keeps_its_league(two_teams: Path):
     # The checkpoint holds the policy alone.
     saved = outcome.last_checkpoint_path / "learner_group" / "learner" / "rl_module"
     assert [path.name for path in saved.iterdir() if path.is_dir()] == ["policy"]
+
+
+def test_the_first_iterations_can_train_the_critic_only(two_teams: Path):
+    configuration = two_teams_configuration(two_teams, "PPO", group_critic=True)
+    reinforcement_learning = configuration.reinforcement_learning_configuration
+    reinforcement_learning.number_critic_only_iterations = 2
+    initialize_ray(configuration)
+
+    def weights(algorithm) -> dict[str, np.ndarray]:
+        state = algorithm.learner_group.get_state()["learner"]["rl_module"]["policy"]
+        return {name: np.array(value) for name, value in state.items()}
+
+    def changed(before: dict, after: dict) -> set[bool]:
+        """Whether the policy's weights changed, and the critic's: {(critic, changed)}."""
+        return {("critic" in name, not np.array_equal(before[name], after[name])) for name in before}
+
+    frozen, learnt = {(False, False), (True, True)}, {(False, True), (True, True)}
+    _, algorithm_configuration = build_algorithm_configuration(configuration, two_teams / "version_0")
+    algorithm = algorithm_configuration.build_algo()
+    coefficient = "curr_kl_coeff"
+    try:
+        start = weights(algorithm)
+        result = algorithm.train()
+        first = weights(algorithm)
+        assert changed(start, first) == frozen
+        assert coefficient not in result["learners"]["policy"]  # not halved by a KL of 0
+        checkpoint = str(algorithm.save_to_path(two_teams / "saved"))
+    finally:
+        algorithm.stop()
+
+    # A resumed training goes on where it was: one iteration of the critic only is left.
+    _, algorithm_configuration = build_algorithm_configuration(configuration, two_teams / "version_0")
+    algorithm = algorithm_configuration.build_algo()
+    try:
+        algorithm.restore_from_path(checkpoint)
+        assert not any(change for _, change in changed(first, weights(algorithm)))
+        algorithm.train()
+        second = weights(algorithm)
+        assert changed(first, second) == frozen
+        result = algorithm.train()
+        assert changed(second, weights(algorithm)) == learnt
+        assert coefficient in result["learners"]["policy"]
+    finally:
+        algorithm.stop()
+
+
+def test_critic_only_iterations_need_ppo_with_a_group_critic(two_teams: Path):
+    configuration = two_teams_configuration(two_teams, "PPO", group_critic=False)
+    configuration.reinforcement_learning_configuration.number_critic_only_iterations = 2
+    with pytest.raises(ValueError, match="group_critic"):
+        build_algorithm_configuration(configuration, two_teams / "version_0")

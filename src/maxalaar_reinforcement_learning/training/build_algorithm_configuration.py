@@ -241,6 +241,11 @@ def build_algorithm_configuration(
         enable_env_runner_and_connector_v2=True,
     )
 
+    if reinforcement_learning_configuration.number_critic_only_iterations and not (
+        group_critic and isinstance(algorithm_configuration, PPOConfig) and not isinstance(algorithm_configuration, APPOConfig)
+    ):
+        raise ValueError('number_critic_only_iterations needs PPO with group_critic (its learner freezes the policy)')
+
     # Last: the league's opponents are built from the complete configuration.
     if reinforcement_learning_configuration.league is not None:
         _use_league(algorithm_configuration, experimentation_configuration, version_path)
@@ -268,10 +273,14 @@ def _use_group_critic(algorithm_configuration: AlgorithmConfig, reinforcement_le
         GROUP_IMPORTANCE_RATIO_KEY,
         GROUP_IMPORTANCE_RATIOS,
     )
-    from maxalaar_reinforcement_learning.group_critic.group_critic_learner import STANDARDIZE_ADVANTAGES_KEY
+    from maxalaar_reinforcement_learning.group_critic.group_critic_learner import (
+        NUMBER_CRITIC_ONLY_ITERATIONS_KEY,
+        STANDARDIZE_ADVANTAGES_KEY,
+    )
 
     learner_options = {
         STANDARDIZE_ADVANTAGES_KEY: reinforcement_learning_configuration.group_critic_standardize_advantages,
+        NUMBER_CRITIC_ONLY_ITERATIONS_KEY: reinforcement_learning_configuration.number_critic_only_iterations,
     }
     if isinstance(algorithm_configuration, APPOConfig):
         if algorithm_configuration.minibatch_size is not None:

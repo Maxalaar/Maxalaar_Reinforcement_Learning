@@ -145,6 +145,10 @@ class ReinforcementLearningConfiguration:
 
         # Initialization from previous checkpoint (transfer learning)
         self.initialization_checkpoint_path: Optional[Path] = None
+        # PPO with group_critic: the first iterations train the critic only, the policy plays without changing. For a
+        # start from a checkpoint in a game whose rewards or rules changed, until the critic knows them. The policy and
+        # the critic must share no weights.
+        self.number_critic_only_iterations: int = 0
 
         # Failures: how many times Tune resumes the trial from its last checkpoint after it fails (FailureConfig's
         # max_failures, over the whole training); -1: always. Fixed when the training starts, as the checkpoint

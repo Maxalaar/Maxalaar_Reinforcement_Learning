@@ -10,6 +10,9 @@ RLlib's PPOTorchLearner, with these changes:
     - the observation keys the module expects and the agents' rows lack (left out by the environment, once per group
       in the critic's input: group_observation.py) are taken from that table before the forward pass.
 The policy loss, the entropy and the KL are RLlib's.
+
+The first iterations can train the critic only (number_critic_only_iterations): a policy that starts from a checkpoint,
+in a game whose rewards or rules changed, would else learn from advantages its critic gets wrong.
 """
 
 from typing import Any, Dict
@@ -41,6 +44,8 @@ torch, _ = try_import_torch()
 
 # learner_config_dict entries (build_algorithm_configuration: ReinforcementLearningConfiguration's), PPO's and APPO's.
 STANDARDIZE_ADVANTAGES_KEY = "group_critic_standardize_advantages"
+# PPO's only.
+NUMBER_CRITIC_ONLY_ITERATIONS_KEY = "number_critic_only_iterations"
 
 
 class GroupCriticLearner(PPOTorchLearner):
@@ -54,6 +59,17 @@ class GroupCriticLearner(PPOTorchLearner):
                 standardize_advantages=self.config.learner_config_dict.get(STANDARDIZE_ADVANTAGES_KEY, True),
             )
             self._learner_connector.append(self._group_advantage_estimation)
+
+    @property
+    def _critic_only(self) -> bool:
+        """Whether this iteration trains the critic only. _weights_seq_no: the number of the update, from 1, one per
+        iteration of PPO; RLlib keeps it in the checkpoints, so a resumed training does not start this again."""
+        return self._weights_seq_no <= self.config.learner_config_dict.get(NUMBER_CRITIC_ONLY_ITERATIONS_KEY, 0)
+
+    def _update_module_kl_coeff(self, *, module_id: ModuleID, config: PPOConfig, kl_loss: float) -> None:
+        # The policy does not move: its KL of 0 would halve the coefficient at each iteration.
+        if not self._critic_only:
+            super()._update_module_kl_coeff(module_id=module_id, config=config, kl_loss=kl_loss)
 
     def _uncompiled_update(self, batch: Dict, **kwargs):
         self._add_group_observation_keys(batch)
@@ -120,11 +136,13 @@ class GroupCriticLearner(PPOTorchLearner):
         mean_value_unclipped_loss = torch.sum(weights * value_loss) / total_weight
 
         entropy_coefficient = self.entropy_coeff_schedulers_per_module[module_id].get_current_value()
-        total_loss = (
-            masked_mean(-surrogate_loss - entropy_coefficient * entropy) + config.vf_loss_coeff * mean_value_loss
-        )
+        policy_loss = masked_mean(-surrogate_loss - entropy_coefficient * entropy)
         if config.use_kl_loss:
-            total_loss += self.curr_kl_coeffs_per_module[module_id] * mean_kl_loss
+            policy_loss = policy_loss + self.curr_kl_coeffs_per_module[module_id] * mean_kl_loss
+        if self._critic_only:
+            # Gradients of 0, which leave Adam's moments and the policy's weights as they are.
+            policy_loss = 0.0 * policy_loss
+        total_loss = policy_loss + config.vf_loss_coeff * mean_value_loss
 
         acting = weights > 0
         self.metrics.log_dict(
