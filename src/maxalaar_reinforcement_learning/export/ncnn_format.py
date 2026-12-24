@@ -364,14 +364,14 @@ def _used_inputs(traced: torch.jit.ScriptModule, number_of_inputs: int) -> list[
 
 
 def _restore_unused_inputs(ncnn_param_path: Path, used: list[int], number_of_inputs: int) -> None:
-    """pnnx drops the inputs the network does not use (an observation's key the policy ignores) and numbers the others
+    """pnnx can drop the inputs the network does not use (an observation's key the policy ignores) and numbers the others
     anew: give every input its blob in<position> back, the unused ones read by no layer."""
     lines = ncnn_param_path.read_text().splitlines()
     present = [line.split()[4] for line in lines[2:] if line.split()[:1] == ['Input']]
+    if sorted(present) == sorted(f'in{index}' for index in range(number_of_inputs)):
+        return  # all there (some pnnx builds keep the unused ones)
     if sorted(present) != sorted(f'in{index}' for index in range(len(used))):
         raise RuntimeError(f'ncnn export: the inputs {present} in {ncnn_param_path}, {len(used)} expected')
-    if len(used) == number_of_inputs:
-        return
     names = {f'in{index}': f'in{position}' for index, position in enumerate(used)}
     layers = []
     for line in lines[2:]:

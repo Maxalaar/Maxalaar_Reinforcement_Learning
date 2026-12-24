@@ -57,7 +57,7 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   each InnerProduct). Recurrent modules in both: the state as inputs and outputs (state_in.*, state_out.*); ncnn keeps
   only the state the action depends on. pnnx (20261020) crashes on an LSTM whose output is unused: DenseLstmPPO's
   _forward_inference runs the actor only. A network with operations ncnn has not (masks: torch.eq, masked_fill;
-  Beyond All Reason's module) is refused. The thesis's checkpoint selection (best, v1...vN, manifest.yaml, export/)
+  Beyond All Reason's module) is refused; TransformerPPO masks by an addition to the attention scores, which passes. The thesis's checkpoint selection (best, v1...vN, manifest.yaml, export/)
   was dropped.
 
 - A critic per group of agents (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-11-28;
