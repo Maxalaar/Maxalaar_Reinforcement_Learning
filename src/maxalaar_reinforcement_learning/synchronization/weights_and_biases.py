@@ -36,9 +36,12 @@ class Sending:
     removed: list[str] = field(default_factory=list)
 
 
-def _run_identifier(run: str, definition: str) -> str:
-    """A training's run online: fixed for a definition of the curves."""
-    return hashlib.sha256((definition + run).encode()).hexdigest()[:24]
+def _run_identifier(run: str, definition: str, first_result: dict) -> str:
+    """A training's run online: fixed for a definition of the curves and a training. The time of its first result tells
+    apart two trainings of the same name, the first one deleted: Weights & Biases never takes a deleted run's
+    identifier again (2026-12-24)."""
+    start = str(first_result.get('timestamp', ''))
+    return hashlib.sha256((definition + run + start).encode()).hexdigest()[:24]
 
 
 def send(project: str | None = None, machine: str | None = None, dry_run: bool = False) -> Sending:
@@ -111,7 +114,10 @@ def send(project: str | None = None, machine: str | None = None, dry_run: bool =
             sending.sent[run] = len(points)
         if dry_run:
             continue
-        identifier = _run_identifier(run, definition)
+        # Not known: `new` starts at the training's first result.
+        identifier = known.get('identifier') or _run_identifier(run, definition, new[0] if new else {})
+        if not new and not known:
+            continue  # no result yet
         if points:
             online_run = wandb.init(
                 project=project, entity=entity, id=identifier, name=run, group=run.split('/')[1], tags=[machine],

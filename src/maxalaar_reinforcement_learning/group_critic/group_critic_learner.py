@@ -39,6 +39,7 @@ from maxalaar_reinforcement_learning.group_critic.group_critic_table import (
     completed_observation,
     select_rows,
 )
+from maxalaar_reinforcement_learning.training.invalid_gradients import InvalidGradientsReported
 
 torch, _ = try_import_torch()
 
@@ -48,7 +49,7 @@ STANDARDIZE_ADVANTAGES_KEY = "group_critic_standardize_advantages"
 NUMBER_CRITIC_ONLY_ITERATIONS_KEY = "number_critic_only_iterations"
 
 
-class GroupCriticLearner(PPOTorchLearner):
+class GroupCriticLearner(InvalidGradientsReported, PPOTorchLearner):
     def build(self) -> None:
         super().build()
         if self._learner_connector is not None and self.config.add_default_connectors_to_learner_pipeline:

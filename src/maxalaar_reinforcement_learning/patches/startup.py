@@ -19,3 +19,10 @@ try:
     install()
 except Exception as error:
     sys.stderr.write(f"[maxalaar_reinforcement_learning] Could not install the Ray agent-steps patch: {error!r}\n")
+
+try:
+    from maxalaar_reinforcement_learning.patches.ongoing_episode_chunks import install
+
+    install()
+except Exception as error:
+    sys.stderr.write(f"[maxalaar_reinforcement_learning] Could not install the Ray episode-chunks patch: {error!r}\n")

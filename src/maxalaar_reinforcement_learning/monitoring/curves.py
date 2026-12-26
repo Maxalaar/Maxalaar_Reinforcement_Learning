@@ -52,6 +52,8 @@ def common_curves(result: dict) -> dict:
         'learning/kullback_leibler': policy.get('mean_kl_loss'),
         'learning/critic_explained_variance': policy.get('vf_explained_var'),
         'learning/critic_loss': policy.get('vf_loss'),
+        # Minibatches of the update with a NaN or infinite gradient (training/invalid_gradients.py): 0 is healthy.
+        'learning/invalid_gradients': policy.get('minibatches_with_invalid_gradients'),
         'environment/score': runners.get('episode_return_mean'),
         'environment/length': runners.get('episode_len_mean'),
         # With a league (league/): against its earlier checkpoint it beats the least. It falls when another one takes its place.

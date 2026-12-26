@@ -70,7 +70,8 @@ A configuration file defines an `ExperimentationConfiguration` in a variable nam
 ```
 src/maxalaar_reinforcement_learning/
 ├── configuration/     ExperimentationConfiguration, ReinforcementLearningConfiguration, display and video settings
-├── training/          building the RLlib algorithm configuration
+├── training/          building the RLlib algorithm configuration; learning from a share of the agents only
+                       (configuration.learning_agent_share)
 ├── architectures/     RLModules: dense, CNN, LSTM, transformer (PPO, APPO, DQN)
 ├── connectors/        connectors logging observations and actions
 ├── callbacks/         memory usage callback
@@ -98,6 +99,11 @@ installs the fix at startup, Ray workers included. It replaces the `sitecustomiz
 conda's Python 3.13 ships its own `sitecustomize.py`, which hid that one. `tests/test_training.py` checks that a
 restored training runs on the GPU. After a Ray upgrade, run the tests: if RLlib renames
 `TorchLearner._set_optimizer_state`, the patch stops applying.
+
+The same `.pth` file installs `patches/agent_steps_without_sample.py` (an agent without step in a sample counts 0, not
+NaN) and `patches/ongoing_episode_chunks.py` (with `truncate_episodes`, an env runner keeps the lengths and returns of a
+running episode's past chunks, not their observations: long episodes filled the memory; `prev_episode_chunks` in
+`on_episode_end` are these summaries).
 
 ## Known issue
 

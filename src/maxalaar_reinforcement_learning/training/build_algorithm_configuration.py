@@ -235,6 +235,9 @@ def build_algorithm_configuration(
         algorithm_configuration.callbacks(on_train_result=functools.partial(
             report_checkpoint_score, score_attribute=reinforcement_learning_configuration.checkpoint_score_attribute))
 
+    if reinforcement_learning_configuration.learning_agent_share != 1.0:
+        _use_learning_agent_share(algorithm_configuration, reinforcement_learning_configuration)
+
     # New API Stack
     algorithm_configuration.api_stack(
         enable_rl_module_and_learner=True,
@@ -291,6 +294,22 @@ def _use_group_critic(algorithm_configuration: AlgorithmConfig, reinforcement_le
     algorithm_configuration.learners(
         learner_config_dict={**algorithm_configuration.learner_config_dict, **learner_options},
     )
+
+
+def _use_learning_agent_share(algorithm_configuration: AlgorithmConfig, reinforcement_learning_configuration) -> None:
+    """A share of the agents only goes to the learner (training/learning_agents.py)."""
+    from maxalaar_reinforcement_learning.training.learning_agents import keep_learning_agents
+
+    share = reinforcement_learning_configuration.learning_agent_share
+    if not 0 < share <= 1:
+        raise ValueError(f'learning_agent_share is above 0 and at most 1, not {share}')
+    if (
+            not reinforcement_learning_configuration.is_multi_agents
+            or reinforcement_learning_configuration.count_steps_by != 'agent_steps'
+            or reinforcement_learning_configuration.algorithm_name != 'PPO'
+    ):
+        raise ValueError("learning_agent_share needs a multi-agent PPO with count_steps_by 'agent_steps'")
+    algorithm_configuration.callbacks(on_sample_end=functools.partial(keep_learning_agents, share=share))
 
 
 def _use_league(

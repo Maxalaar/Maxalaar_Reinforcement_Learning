@@ -45,6 +45,7 @@ from maxalaar_reinforcement_learning.group_critic.group_critic_table import (
     table_layout,
 )
 from maxalaar_reinforcement_learning.group_critic.group_estimators import group_vtrace
+from maxalaar_reinforcement_learning.training.invalid_gradients import InvalidGradientsReported
 
 torch, _ = try_import_torch()
 
@@ -61,7 +62,7 @@ VALUE_FUNCTION_EXPLAINED_VARIANCE_KEY = "vf_explained_var"
 NUMBER_OF_TRAJECTORIES_KEY = "number_of_group_trajectories"
 
 
-class GroupCriticAPPOLearner(APPOTorchLearner):
+class GroupCriticAPPOLearner(InvalidGradientsReported, APPOTorchLearner):
     @property
     def group_importance_ratio(self) -> str:
         """From the learner_config_dict (build_algorithm_configuration: ReinforcementLearningConfiguration's)."""

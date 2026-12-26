@@ -54,6 +54,10 @@ class ReinforcementLearningConfiguration:
         # With a number of agents that varies (agents that die), only 'agent_steps' with batch_mode
         # 'truncate_episodes' gives batches of a fixed size (to a step of every agent per env runner).
         self.count_steps_by: str | _NotProvided = NotProvided
+        # The share of the agents whose steps go to the learner, from above 0 to 1 (all): each agent is drawn once per
+        # episode, all of them act with the same policy. train_batch_size counts the steps learned from only, so a batch
+        # holds about 1 / share times more episodes (training/learning_agents.py). PPO, with count_steps_by 'agent_steps'.
+        self.learning_agent_share: float = 1.0
         # PPO and APPO: a critic per group of agents (group_critic/, one pipeline for both): the advantages (GAE for PPO,
         # V-trace for APPO) and the value loss per group and time step, for agents sharing their reward. Each agent's
         # infos must give its group and the time step (GROUP_INFORMATION_KEY, TIME_INFORMATION_KEY); the critic's input
