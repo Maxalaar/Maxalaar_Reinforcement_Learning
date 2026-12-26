@@ -103,7 +103,8 @@ restored training runs on the GPU. After a Ray upgrade, run the tests: if RLlib 
 The same `.pth` file installs `patches/agent_steps_without_sample.py` (an agent without step in a sample counts 0, not
 NaN) and `patches/ongoing_episode_chunks.py` (with `truncate_episodes`, an env runner keeps the lengths and returns of a
 running episode's past chunks, not their observations: long episodes filled the memory; `prev_episode_chunks` in
-`on_episode_end` are these summaries).
+`on_episode_end` are these summaries), and `patches/env_runner_restart.py` (an env runner killed, for the
+memory for example, is really restarted: Ray had deleted its environment creator, when larger than ~100 kB).
 
 ## Known issue
 

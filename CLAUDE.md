@@ -94,7 +94,8 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   train.py and continue_training.py are launched; the configuration
   sets Ray's own options, in full names: ray_memory_usage_threshold (RAY_memory_usage_threshold, set before ray.init),
   maximum_trial_failures (FailureConfig's max_failures, stored in the trial: a resume keeps the value it started with;
-  tested by test_a_failed_trial_resumes_from_its_last_checkpoint). RLlib restarts dead environment runners by default.
+  tested by test_a_failed_trial_resumes_from_its_last_checkpoint). RLlib restarts dead environment runners by default,
+  which works only with patches/env_runner_restart.py (2026-12-26) when the environment creator is larger than ~100 kB.
 
 - Experiments shared between machines (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04;
   synchronization/hugging_face.py, scripts/synchronize.py): a private Hugging Face dataset,

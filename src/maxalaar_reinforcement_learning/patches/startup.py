@@ -26,3 +26,10 @@ try:
     install()
 except Exception as error:
     sys.stderr.write(f"[maxalaar_reinforcement_learning] Could not install the Ray episode-chunks patch: {error!r}\n")
+
+try:
+    from maxalaar_reinforcement_learning.patches.env_runner_restart import install
+
+    install()
+except Exception as error:
+    sys.stderr.write(f"[maxalaar_reinforcement_learning] Could not install the Ray runner-restart patch: {error!r}\n")
