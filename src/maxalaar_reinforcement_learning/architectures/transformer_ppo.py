@@ -11,6 +11,7 @@ from ray.rllib.core.rl_module.torch import TorchRLModule
 from ray.rllib.models.torch.torch_distributions import TorchDistribution
 from ray.rllib.utils.annotations import override
 from torch import TensorType, nn
+from torch.utils.checkpoint import checkpoint
 
 # Imported for its side effect: clamps `TorchDiagGaussian.from_logits` log-std (see dense_ppo.py).
 import maxalaar_reinforcement_learning.architectures.dense_ppo  # noqa: F401
@@ -21,6 +22,8 @@ MASK_SUFFIX = '_mask'
 # Added to the attention scores of the empty slots: their weight is 0 after the softmax (e^-10000), and it fits in
 # half precision.
 EMPTY_SLOT_SCORE = -1e4
+# compute_values: the most steps in one forward pass. Above the minibatches, which are not cut.
+VALUES_CHUNK_SIZE = 4096
 
 # Example `model_config` (these are the defaults, `decision_token_key` excepted, which has none):
 # {
@@ -232,4 +235,23 @@ class TransformerPPO(TorchRLModule, ValueFunctionAPI):
 
     @override(ValueFunctionAPI)
     def compute_values(self, batch: Dict[str, Any], embeddings: Optional[Any] = None) -> TensorType:
-        return self.critic_layers(self.critic_encoder(self._observation(batch))).squeeze(-1)
+        observation = self._observation(batch)
+        batch_size = len(next(iter(observation.values())))
+        if batch_size <= VALUES_CHUNK_SIZE:
+            return self._values(observation)
+        # RLlib asks for the values of the whole training batch at once (GeneralAdvantageEstimation), gradients on
+        # though it uses none: 88 000 steps of 10 tokens did not fit in 6 GB. By chunks, whose activations are not kept
+        # (computed again if a gradient is asked for).
+        return torch.cat(
+            [
+                checkpoint(
+                    self._values,
+                    {key: value[start : start + VALUES_CHUNK_SIZE] for key, value in observation.items()},
+                    use_reentrant=False,
+                )
+                for start in range(0, batch_size, VALUES_CHUNK_SIZE)
+            ]
+        )
+
+    def _values(self, observation: Dict[str, TensorType]) -> TensorType:
+        return self.critic_layers(self.critic_encoder(observation)).squeeze(-1)

@@ -9,6 +9,7 @@ import pytest
 import torch
 from ray.rllib.core.columns import Columns
 
+from maxalaar_reinforcement_learning.architectures import transformer_ppo
 from maxalaar_reinforcement_learning.architectures.transformer_ppo import TransformerPPO
 from maxalaar_reinforcement_learning.export.policy_export import export_policy, sample_observations
 
@@ -89,6 +90,23 @@ def test_every_weight_learns():
     loss = module.forward_train(batch)[Columns.ACTION_DIST_INPUTS].square().sum() + module.compute_values(batch).sum()
     loss.backward()
     assert not [name for name, weight in module.named_parameters() if weight.grad is None or not weight.grad.any()]
+
+
+def test_the_values_of_a_large_batch_are_computed_by_chunks(monkeypatch):
+    """The same values and gradients as in one pass."""
+    module = network()
+    batch = {Columns.OBS: {key: torch.from_numpy(value) for key, value in observations_of().items()}}  # 16 steps
+
+    def values_and_gradients():
+        module.zero_grad()
+        values = module.compute_values(batch)
+        values.square().sum().backward()
+        return [values.detach(), *(weight.grad.clone() for weight in module.critic_encoder.parameters())]
+
+    whole = values_and_gradients()
+    monkeypatch.setattr(transformer_ppo, 'VALUES_CHUNK_SIZE', 5)
+    for expected, obtained in zip(whole, values_and_gradients(), strict=True):
+        torch.testing.assert_close(obtained, expected, atol=1e-5, rtol=1e-4)
 
 
 def test_it_is_exported(tmp_path: Path):
