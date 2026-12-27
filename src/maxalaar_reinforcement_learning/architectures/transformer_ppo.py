@@ -50,18 +50,18 @@ class SelfAttention(nn.Module):
         self.output = nn.Linear(dimension_token, dimension_token)
 
     def _split_heads(self, tokens: TensorType) -> TensorType:
-        batch_size, number_tokens, _ = tokens.shape
-        return tokens.reshape(batch_size, number_tokens, self.number_heads, self.dimension_head).permute(0, 2, 1, 3)
+        # -1 for the number of tokens, here and below: the exported graph takes any number of entities.
+        return tokens.reshape(tokens.shape[0], -1, self.number_heads, self.dimension_head).permute(0, 2, 1, 3)
 
     def forward(self, tokens: TensorType, mask_scores: TensorType) -> TensorType:
-        batch_size, number_tokens, dimension_token = tokens.shape
+        batch_size, _, dimension_token = tokens.shape
         queries, keys, values = (
             self._split_heads(projection(tokens)) for projection in (self.query, self.key, self.value)
         )
         scores = torch.matmul(queries, keys.permute(0, 1, 3, 2)) * self.dimension_head**-0.5
         weights = torch.softmax(scores + mask_scores, dim=-1)
         attended = torch.matmul(weights, values).permute(0, 2, 1, 3)
-        return self.output(attended.reshape(batch_size, number_tokens, dimension_token))
+        return self.output(attended.reshape(batch_size, -1, dimension_token))
 
 
 class TransformerLayer(nn.Module):
@@ -129,9 +129,8 @@ class EntityEncoder(nn.Module):
                 masks.append(torch.ones_like(features[:, :, 0]))
             tokens.append(self.projectors[key](features))
         tokens = torch.cat(tokens, dim=1)
-        batch_size, number_tokens, _ = tokens.shape
         # The entities are a set: no positional encoding.
-        mask_scores = ((1.0 - torch.cat(masks, dim=1)) * EMPTY_SLOT_SCORE).reshape(batch_size, 1, 1, number_tokens)
+        mask_scores = ((1.0 - torch.cat(masks, dim=1)) * EMPTY_SLOT_SCORE).reshape(tokens.shape[0], 1, 1, -1)
         for layer in self.layers:
             tokens = layer(tokens, mask_scores)
         return self.normalization(tokens[:, 0])
@@ -144,6 +143,12 @@ class TransformerPPO(TorchRLModule, ValueFunctionAPI):
 
     The weights do not depend on the number of slots: a policy trained with few entities goes on with more (the same
     keys and features). The actor and the critic share nothing."""
+
+    def variable_size_inputs(self) -> List[tuple[str, ...]]:
+        """The keys of the observation whose first dimension can change from one call to the next (the ncnn export keeps
+        it free), those that change together in the same tuple: each group of tokens and its mask."""
+        _, group_keys = self._classify_observation_space()
+        return [(key, key + MASK_SUFFIX) for key in group_keys]
 
     @override(TorchRLModule)
     def get_inference_action_dist_cls(self) -> Type[TorchDistribution]:

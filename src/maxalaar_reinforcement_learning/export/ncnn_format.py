@@ -10,6 +10,9 @@ and outputs in float32.
 The inputs are in float32, whatever their type in the observation space. A module whose network uses operations ncnn
 has not (a mask by torch.eq and masked_fill, for one) is refused.
 
+An input marked variable_size takes any number of rows (its shape gives the training's), the same for a group of entities
+and its mask: a module says which ones with variable_size_inputs() (TransformerPPO). Checked with several numbers.
+
 The graph ends at the action distribution's inputs (pnnx has no argmax): out0 is them, then the next state of a
 recurrent module (out1...), only the leaves of the state the action depends on (action_state_paths: an actor-critic's
 critic state is of no use to play). The action is decoded with actions: a discrete action is the argmax of its logits
@@ -350,6 +353,38 @@ def verify_ncnn(
         ncnn_inputs = network.next_inputs(ncnn_inputs, {name: value[None] for name, value in obtained.items()}, 100 + step)
 
 
+def variable_size_inputs(module: RLModule) -> list[tuple[str, ...]]:
+    """The inputs whose first dimension is free, by name, those of the same size together; none for a module that does
+    not say."""
+    names = getattr(module, 'variable_size_inputs', None)
+    return names() if names is not None else []
+
+
+def verify_variable_sizes(
+    ncnn_param_path: Path, ncnn_bin_path: Path, module: RLModule, numbers_of_rows: tuple[int, ...] = (1, 2, 5, 12)
+) -> None:
+    """The same graph equals PyTorch whatever the number of rows of its variable inputs, another one in each group."""
+    groups = variable_size_inputs(module)
+    net = _net(ncnn_param_path, ncnn_bin_path)
+    network = PolicyNetwork(module, deterministic_action=False, kept_state_paths=action_state_paths(module)).eval()
+    for number_of_rows in numbers_of_rows:
+        for seed in range(8):
+            inputs = network.example_inputs(batch_size=1, seed=seed)
+            generator = np.random.default_rng(seed)
+            for position, group in enumerate(groups):
+                for name in group:
+                    shape = (1, number_of_rows + (position + seed) % 3, *inputs[name].shape[2:])
+                    values = generator.normal(size=shape) if len(shape) > 2 else generator.integers(0, 2, size=shape)
+                    inputs[name] = values.astype(inputs[name].dtype)
+            expected, obtained = network.run(inputs), _run_ncnn(net, inputs, network)
+            for name in network.output_names:
+                if not same_outputs(expected[name], obtained[name]):
+                    raise ValueError(
+                        f"{ncnn_param_path}: with about {number_of_rows} rows in {groups}, the ncnn output {name} differs from "
+                        f"PyTorch's: the graph keeps the size of its example"
+                    )
+
+
 def _used_inputs(traced: torch.jit.ScriptModule, number_of_inputs: int) -> list[int]:
     """The inputs the outputs depend on, by position."""
     graph = traced.inlined_graph
@@ -388,6 +423,10 @@ def _restore_unused_inputs(ncnn_param_path: Path, used: list[int], number_of_inp
     ncnn_param_path.write_text('\n'.join([lines[0], f'{number_layers} {number_blobs}', *added, *layers]) + '\n')
 
 
+def _pnnx_shapes(shapes: list[tuple[int, ...]]) -> str:
+    return ','.join('[' + ','.join(str(size) for size in shape) + ']f32' for shape in shapes)
+
+
 def _convert(network: PolicyNetwork, arguments: tuple, ncnn_param_path: Path, ncnn_bin_path: Path) -> None:
     """PyTorch -> TorchScript -> the pnnx program -> ncnn. The program is run here rather than by pnnx.export, which
     imports the Python file the program writes: when the program crashes, that file is cut short and the error says
@@ -396,7 +435,17 @@ def _convert(network: PolicyNetwork, arguments: tuple, ncnn_param_path: Path, nc
 
     # The program runs in a temporary folder: absolute paths.
     ncnn_param_path, ncnn_bin_path = ncnn_param_path.resolve(), ncnn_bin_path.resolve()
-    shapes = ','.join('[' + ','.join(str(size) for size in tensor.shape) + ']f32' for tensor in arguments)
+    shapes = [tuple(tensor.shape) for tensor in arguments]
+    pnnx_shapes = ['inputshape=' + _pnnx_shapes(shapes)]
+    variable = {name for group in variable_size_inputs(network.module) for name in group}
+    if variable:
+        # A second example of another size: pnnx keeps free the dimensions that differ, else it writes the first
+        # example's in the graph (even where the network says -1).
+        other_shapes = [
+            (shape[0], shape[1] + 1, *shape[2:]) if name in variable else shape
+            for name, shape in zip(network.input_names, shapes, strict=True)
+        ]
+        pnnx_shapes.append('inputshape2=' + _pnnx_shapes(other_shapes))
     with tempfile.TemporaryDirectory() as temporary_directory:
         temporary = Path(temporary_directory)
         with torch.no_grad():
@@ -404,7 +453,7 @@ def _convert(network: PolicyNetwork, arguments: tuple, ncnn_param_path: Path, nc
             traced.save(str(temporary / 'policy.pt'))
         completed = subprocess.run(
             [
-                pnnx.EXEC_PATH, str(temporary / 'policy.pt'), 'inputshape=' + shapes, 'device=cpu', 'fp16=0',
+                pnnx.EXEC_PATH, str(temporary / 'policy.pt'), *pnnx_shapes, 'device=cpu', 'fp16=0',
                 'pnnxparam=' + str(temporary / 'policy.pnnx.param'), 'pnnxbin=' + str(temporary / 'policy.pnnx.bin'),
                 'pnnxpy=' + str(temporary / 'policy_pnnx.py'), 'pnnxonnx=' + str(temporary / 'policy.pnnx.onnx'),
                 'ncnnparam=' + str(ncnn_param_path), 'ncnnbin=' + str(ncnn_bin_path),
@@ -448,6 +497,12 @@ def write_ncnn(module: RLModule, directory: Path) -> list[str]:
         if entry['blob'] not in blobs:
             raise RuntimeError(f'ncnn export: blob "{entry["blob"]}" ({entry["name"]}) missing from {ncnn_param_path}')
     verify_ncnn(ncnn_param_path, ncnn_bin_path, module, kept_state_paths)
+    variable = variable_size_inputs(module)
+    if variable:
+        verify_variable_sizes(ncnn_param_path, ncnn_bin_path, module)
+        for entry in inputs:
+            if any(entry['name'] in group for group in variable):
+                entry['variable_size'] = True
     layers, weights = describe_ncnn_graph(ncnn_param_path, ncnn_bin_path, {entry['blob']: entry['shape'] for entry in inputs})
     description = {
         'inputs': inputs,

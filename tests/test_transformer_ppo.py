@@ -1,5 +1,6 @@
 """The attention network over entities (architectures/transformer_ppo.py), without Ray nor training."""
 
+import json
 from pathlib import Path
 
 import gymnasium as gym
@@ -96,6 +97,28 @@ def test_it_is_exported(tmp_path: Path):
         pytest.importorskip(package)
     export_policy(network(), tmp_path, formats=('onnx', 'ncnn'))
     assert (tmp_path / 'policy.ncnn.param').is_file() and (tmp_path / 'policy.onnx').is_file()
+
+
+def test_the_ncnn_file_takes_any_number_of_entities(tmp_path: Path):
+    """One file: the number of entities of the observation space is not in the graph."""
+    ncnn = pytest.importorskip('ncnn')
+    pytest.importorskip('pnnx')
+    export_policy(network(3), tmp_path, formats=('ncnn',))
+    inputs = json.loads((tmp_path / 'policy.ncnn.json').read_text())['inputs']
+    assert {entry['name'] for entry in inputs if entry.get('variable_size')} == {'player', 'player_mask', 'ball', 'ball_mask'}
+
+    net = ncnn.Net()
+    net.load_param(str(tmp_path / 'policy.ncnn.param'))
+    net.load_model(str(tmp_path / 'policy.ncnn.bin'))
+    for number_players in (1, 3, 9):
+        module = network(number_players)
+        module.load_state_dict(network(3).state_dict())
+        observations = {key: value[:1] for key, value in observations_of(number_players).items()}
+        extractor = net.create_extractor()
+        for entry in inputs:
+            extractor.input(entry['blob'], ncnn.Mat(observations[entry['name']][0].astype(np.float32)).clone())
+        obtained = torch.from_numpy(np.array(extractor.extract('out0')[1]).reshape(-1))
+        torch.testing.assert_close(obtained, outputs(module, observations)[0, :-1], atol=1e-3, rtol=1e-3)
 
 
 def test_the_decision_token_is_required():
