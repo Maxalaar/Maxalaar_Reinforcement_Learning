@@ -4,8 +4,8 @@ The repository has the layout of experiments/: one folder per machine, experimen
 (utilities/machine.py, decided with the user, 2026-12-04). A machine sends its own folder and receives the others'
 (never sent back): no file is written by two machines, a configuration can train on several.
 
-What is shared (is_synchronized): the curves (result.json, progress.csv), the failures (error.txt), the parameters
-(params.json, *.yaml), the exported policies of the checkpoints (checkpoint_*/policies/) and the evaluations
+What is shared (is_synchronized): the curves (result.json, progress.csv), the league's games (games.csv), the failures (error.txt), the parameters
+(params.json, *.yaml), the exported policies of the checkpoints (checkpoint_*/policies/, league/*/policies/) and the evaluations
 (evaluations/). The rest of a checkpoint (optimizer, env runners' state) and Tune's state stay on the machine that trains.
 
 The repository is a copy of each machine's folder (decided with Beyond_All_Reason_Reinforcement_Learning's user,
@@ -40,7 +40,7 @@ from typing import Callable
 
 from maxalaar_reinforcement_learning.utilities.machine import machine_name
 
-SYNCHRONIZED_FILE_NAMES = {'result.json', 'progress.csv', 'error.txt', 'params.json'}
+SYNCHRONIZED_FILE_NAMES = {'result.json', 'games.csv', 'progress.csv', 'error.txt', 'params.json'}
 STATE_DIRECTORY = Path.home() / '.cache' / 'maxalaar_reinforcement_learning' / 'experiments_synchronization'
 
 
@@ -53,8 +53,9 @@ def is_synchronized(path: str) -> bool:
     if name in SYNCHRONIZED_FILE_NAMES or name.endswith('.yaml') or 'evaluations' in folders:
         return True
     return any(
-        folder.startswith('checkpoint_') and index + 1 < len(folders) and folders[index + 1] == 'policies'
+        folder == 'policies' and (folders[index - 1].startswith('checkpoint_') or 'league' in folders[:index])
         for index, folder in enumerate(folders)
+        if index > 0
     )
 
 

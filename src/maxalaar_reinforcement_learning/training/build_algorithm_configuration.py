@@ -2,6 +2,7 @@ import functools
 from pathlib import Path
 from typing import Optional, Tuple, Type
 
+import gymnasium as gym
 from ray.rllib.algorithms.ppo import PPOConfig, PPO
 from ray.rllib.algorithms.appo import APPOConfig, APPO
 from ray.rllib.algorithms.dqn import DQNConfig, DQN
@@ -13,8 +14,14 @@ from ray.rllib.core.rl_module.rl_module import RLModuleSpec
 from ray.rllib.core.rl_module.multi_rl_module import MultiRLModuleSpec
 from ray.tune.registry import register_env
 
+from maxalaar_reinforcement_learning.evaluation.play_against_initial_policy import (
+    INITIAL_POLICY_OPTIONS_KEY,
+    InitialPolicyCallback,
+    play_against_initial_policy,
+)
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.environments.register_environments import environment_creator, register_environment
+from maxalaar_reinforcement_learning.group_critic.critic_module import SHARED_CRITIC_MODULE, GroupCriticModule
 
 
 def build_algorithm_configuration(
@@ -71,6 +78,7 @@ def build_algorithm_configuration(
     if reinforcement_learning_configuration.architecture_configuration is not None:
         policy_spec_kwargs['model_config'] = reinforcement_learning_configuration.architecture_configuration
 
+    shared_critic_specification = _shared_critic_specification(reinforcement_learning_configuration)
     if reinforcement_learning_configuration.initialization_checkpoint_path is not None:
         # Absolute: RLlib reads it through pyarrow, which rejects relative paths.
         rl_module_path = Path(reinforcement_learning_configuration.initialization_checkpoint_path).resolve() / 'learner_group' / 'learner' / 'rl_module'
@@ -78,15 +86,18 @@ def build_algorithm_configuration(
             raise FileNotFoundError(f"Checkpoint not found: {rl_module_path}")
         if reinforcement_learning_configuration.is_multi_agents and reinforcement_learning_configuration.policies:
             # Multi-agent: each policy loads its weights from its subfolder
-            per_policy_specs = {}
-            for policy_name in reinforcement_learning_configuration.policies:
-                policy_checkpoint_path = rl_module_path / policy_name
-                if not policy_checkpoint_path.exists():
-                    raise FileNotFoundError(f"Policy '{policy_name}' checkpoint not found: {policy_checkpoint_path}")
-                per_policy_specs[policy_name] = RLModuleSpec(
+            per_policy_specs = {
+                policy_name: RLModuleSpec(
                     **policy_spec_kwargs,
-                    load_state_path=str(policy_checkpoint_path),
+                    load_state_path=str(module_to_start_from(rl_module_path, policy_name)),
                 )
+                for policy_name in reinforcement_learning_configuration.policies
+            }
+            if shared_critic_specification is not None:
+                shared_critic_specification.load_state_path = str(
+                    module_to_start_from(rl_module_path, SHARED_CRITIC_MODULE)
+                )
+                per_policy_specs[SHARED_CRITIC_MODULE] = shared_critic_specification
             algorithm_configuration.rl_module(
                 rl_module_spec=MultiRLModuleSpec(rl_module_specs=per_policy_specs),
             )
@@ -98,6 +109,15 @@ def build_algorithm_configuration(
             algorithm_configuration.rl_module(
                 rl_module_spec=RLModuleSpec(**policy_spec_kwargs, load_state_path=str(module_checkpoint_path)),
             )
+    elif shared_critic_specification is not None:
+        algorithm_configuration.rl_module(
+            rl_module_spec=MultiRLModuleSpec(
+                rl_module_specs={
+                    **{name: RLModuleSpec(**policy_spec_kwargs) for name in reinforcement_learning_configuration.policies},
+                    SHARED_CRITIC_MODULE: shared_critic_specification,
+                },
+            ),
+        )
     elif policy_spec_kwargs:
         algorithm_configuration.rl_module(
             rl_module_spec=RLModuleSpec(**policy_spec_kwargs),
@@ -249,11 +269,60 @@ def build_algorithm_configuration(
     ):
         raise ValueError('number_critic_only_iterations needs PPO with group_critic (its learner freezes the policy)')
 
+    if reinforcement_learning_configuration.evaluation_function is not None:
+        algorithm_configuration.evaluation(
+            custom_evaluation_function=reinforcement_learning_configuration.evaluation_function
+        )
+        if reinforcement_learning_configuration.evaluation_function is play_against_initial_policy:
+            _use_initial_policy(algorithm_configuration, reinforcement_learning_configuration, version_path)
+
     # Last: the league's opponents are built from the complete configuration.
     if reinforcement_learning_configuration.league is not None:
         _use_league(algorithm_configuration, experimentation_configuration, version_path)
 
     return algorithm, algorithm_configuration
+
+
+def module_to_start_from(rl_module_path: Path, name: str) -> Path:
+    """The folder of the module ``name`` in a checkpoint: its own, or the one of its only module: several policies, and
+    their critic, then start as copies of the one policy that played every agent (each class takes the weights it has)."""
+    own = rl_module_path / name
+    if own.is_dir():
+        return own
+    modules = sorted(path for path in rl_module_path.iterdir() if path.is_dir())
+    if len(modules) != 1:
+        raise FileNotFoundError(f"Policy '{name}' checkpoint not found: {own} (there: {[path.name for path in modules]})")
+    return modules[0]
+
+
+def _shared_critic_specification(reinforcement_learning_configuration) -> Optional[RLModuleSpec]:
+    """The module of the one critic of every policy (group_critic/critic_module.py), None without it."""
+    architecture = reinforcement_learning_configuration.group_critic_architecture
+    if architecture is None:
+        return None
+    policies = reinforcement_learning_configuration.policies
+    if not issubclass(architecture, GroupCriticModule):
+        raise ValueError(f'group_critic_architecture is a GroupCriticModule, not {architecture}')
+    if not (
+            reinforcement_learning_configuration.algorithm_name == 'PPO'
+            and reinforcement_learning_configuration.group_critic
+            and reinforcement_learning_configuration.is_multi_agents
+            and policies
+    ):
+        raise ValueError('group_critic_architecture needs a multi-agent PPO with group_critic and its policies')
+    if SHARED_CRITIC_MODULE in policies:
+        raise ValueError(f'{SHARED_CRITIC_MODULE!r} is the name of the critic: no policy can have it')
+    if reinforcement_learning_configuration.group_critic_observation_space is None:
+        raise ValueError('group_critic_architecture needs group_critic_observation_space, the space of its input')
+    if reinforcement_learning_configuration.architecture is None:
+        raise ValueError('group_critic_architecture needs the architecture of the policies')
+    return RLModuleSpec(
+        module_class=architecture,
+        observation_space=reinforcement_learning_configuration.group_critic_observation_space,
+        action_space=gym.spaces.Discrete(1),  # RLlib wants one; unused
+        model_config=reinforcement_learning_configuration.group_critic_architecture_configuration or {},
+        learner_only=True,
+    )
 
 
 def report_checkpoint_score(score_attribute: str, result: dict, **_) -> None:
@@ -272,6 +341,7 @@ def report_checkpoint_score(score_attribute: str, result: dict, **_) -> None:
 def _use_group_critic(algorithm_configuration: AlgorithmConfig, reinforcement_learning_configuration) -> None:
     """PPO or APPO with a critic per group (group_critic/): their learners' options; the learner classes and the
     learner pipeline come with the algorithm classes (group_critic_algorithms.py)."""
+    from maxalaar_reinforcement_learning.group_critic.group_critic_algorithms import SHARED_CRITIC_KEY
     from maxalaar_reinforcement_learning.group_critic.group_critic_appo_learner import (
         GROUP_IMPORTANCE_RATIO_KEY,
         GROUP_IMPORTANCE_RATIOS,
@@ -284,6 +354,9 @@ def _use_group_critic(algorithm_configuration: AlgorithmConfig, reinforcement_le
     learner_options = {
         STANDARDIZE_ADVANTAGES_KEY: reinforcement_learning_configuration.group_critic_standardize_advantages,
         NUMBER_CRITIC_ONLY_ITERATIONS_KEY: reinforcement_learning_configuration.number_critic_only_iterations,
+        SHARED_CRITIC_KEY: (
+            None if reinforcement_learning_configuration.group_critic_architecture is None else SHARED_CRITIC_MODULE
+        ),
     }
     if isinstance(algorithm_configuration, APPOConfig):
         if algorithm_configuration.minibatch_size is not None:
@@ -312,6 +385,35 @@ def _use_learning_agent_share(algorithm_configuration: AlgorithmConfig, reinforc
     algorithm_configuration.callbacks(on_sample_end=functools.partial(keep_learning_agents, share=share))
 
 
+def _use_initial_policy(
+        algorithm_configuration: AlgorithmConfig, reinforcement_learning_configuration, version_path: Optional[Path]
+) -> None:
+    """The evaluation against the policy the training starts from (evaluation/play_against_initial_policy.py)."""
+    policies = sorted(reinforcement_learning_configuration.policies or [])
+    if not reinforcement_learning_configuration.is_multi_agents or not policies:
+        raise ValueError('play_against_initial_policy: for multi-agent trainings, whose policies are given')
+    if version_path is None:
+        raise ValueError('play_against_initial_policy: build_algorithm_configuration needs the version_path of the training')
+    algorithm_configuration.learners(
+        learner_config_dict={
+            **algorithm_configuration.learner_config_dict,
+            INITIAL_POLICY_OPTIONS_KEY: {
+                'file': str(Path(version_path).resolve() / 'initial_policy.npz'),
+                'policies': policies,
+            },
+        },
+    )
+    algorithm_configuration.callbacks([*_callback_classes(reinforcement_learning_configuration), InitialPolicyCallback])
+    # Played on the training's runners. RLlib still makes one environment for the evaluation, in the algorithm's
+    # process: never reset, it costs little when the game starts at the first reset.
+    algorithm_configuration.evaluation(evaluation_num_env_runners=0)
+
+
+def _callback_classes(reinforcement_learning_configuration) -> list:
+    callback = reinforcement_learning_configuration.callback
+    return [] if callback is NotProvided else callback if isinstance(callback, list) else [callback]
+
+
 def _use_league(
         algorithm_configuration: AlgorithmConfig,
         experimentation_configuration: ExperimentationConfiguration,
@@ -326,9 +428,9 @@ def _use_league(
     )
 
     reinforcement_learning_configuration = experimentation_configuration.reinforcement_learning_configuration
-    policies = list(reinforcement_learning_configuration.policies or [])
-    if not reinforcement_learning_configuration.is_multi_agents or len(policies) != 1:
-        raise ValueError(f'league: for multi-agent trainings of one policy, not {policies}')
+    policies = sorted(reinforcement_learning_configuration.policies or [])
+    if not reinforcement_learning_configuration.is_multi_agents or not policies:
+        raise ValueError('league: for multi-agent trainings, whose policies are given')
     if reinforcement_learning_configuration.algorithm_name not in ('PPO', 'APPO'):
         raise ValueError(f'league: for PPO and APPO, not {reinforcement_learning_configuration.algorithm_name}')
     if version_path is None:
@@ -339,15 +441,20 @@ def _use_league(
             **algorithm_configuration.learner_config_dict,
             LEAGUE_OPTIONS_KEY: {
                 'directory': str(Path(version_path).resolve() / 'league'),
-                'policy': policies[0],
+                'policies': policies,
                 'self_play_share': league.self_play_share,
                 'checkpoint_frequency': league.checkpoint_frequency,
                 'number_checkpoints_to_keep': league.number_checkpoints_to_keep,
+                # Empty: the league's checkpoints are not exported.
+                'exported_policy_formats': tuple(reinforcement_learning_configuration.exported_policy_formats)
+                if reinforcement_learning_configuration.export_policies_at_checkpoint
+                else (),
             },
         },
     )
-    callback = reinforcement_learning_configuration.callback
-    others = [] if callback is NotProvided else callback if isinstance(callback, list) else [callback]
+    others = _callback_classes(reinforcement_learning_configuration)
+    if reinforcement_learning_configuration.evaluation_function is play_against_initial_policy:
+        others = [*others, InitialPolicyCallback]
     algorithm_configuration.callbacks([*others, LeagueCallback])
     algorithm_configuration.evaluation(evaluation_config=AlgorithmConfig.overrides(env_config={USE_LEAGUE_KEY: False}))
     # Under the same name: the trial's folder and the checkpoints keep the environment's.

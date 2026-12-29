@@ -29,11 +29,14 @@ Columns of the table, one item per entry (not per row):
 PPO takes the table out of the batch before cutting it into minibatches (GroupAdvantageEstimation); APPO keeps it in
 the batch, which it neither cuts nor shuffles.
 
+A table per policy, in its own batch; with one critic for every policy (critic_module.py), one table of the rows of all
+the policies, in the batch of the critic's module: the members of a group are counted together whatever their policy.
+
 The functions after the connector work on the table in the losses and estimators (torch).
 """
 
 from collections import defaultdict
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import tree
@@ -115,8 +118,15 @@ def group_layout(rows: List[tuple]) -> dict:
 
 
 class GroupCriticTable(ConnectorV2):
-    """Writes the columns of the rows and of the table into each module's batch: after RLlib's BatchIndividualItems
-    (the batch is per module, numpy), before NumpyToTensor (group_critic_algorithms.py puts it there)."""
+    """Writes the columns of the rows into each module's batch, and those of the table into the same batch, or into the
+    batch of ``shared_critic``, the module of the one critic of every policy: after RLlib's BatchIndividualItems (the
+    batch is per module, numpy), before NumpyToTensor (group_critic_algorithms.py puts it there)."""
+
+    def __init__(
+        self, input_observation_space=None, input_action_space=None, *, shared_critic: Optional[str] = None, **kwargs
+    ):
+        super().__init__(input_observation_space, input_action_space, **kwargs)
+        self.shared_critic = shared_critic
 
     def __call__(
         self,
@@ -131,8 +141,8 @@ class GroupCriticTable(ConnectorV2):
         # The rows of each module, in the order of RLlib's batch: its single-agent episodes one after the other, one row
         # per time step of each (its artificial last one included).
         rows_by_module = defaultdict(list)
-        # (module, group key, time) -> the critic's input given in the infos of a member then.
-        critic_inputs = {}
+        # Module -> (group key, time) -> the critic's input given in the infos of a member then.
+        inputs_by_module = defaultdict(dict)
         for episode in self.single_agent_episode_iterator(episodes, agents_that_stepped_only=False):
             length = len(episode)
             for row, information in enumerate(episode.get_infos(slice(0, length))):
@@ -145,32 +155,47 @@ class GroupCriticTable(ConnectorV2):
                 time = int(information[TIME_INFORMATION_KEY])
                 rows_by_module[episode.module_id].append((key, time, row == length - 1, episode.is_terminated))
                 if CRITIC_OBSERVATION_INFORMATION_KEY in information:
-                    critic_inputs[(episode.module_id, key, time)] = information[CRITIC_OBSERVATION_INFORMATION_KEY]
+                    inputs_by_module[episode.module_id][(key, time)] = information[CRITIC_OBSERVATION_INFORMATION_KEY]
 
-        for module_id, rows in rows_by_module.items():
-            if module_id not in batch:
-                continue
-            module_batch = batch[module_id]
-            number_of_rows = len(module_batch[Columns.REWARDS])
-            if len(rows) != number_of_rows:
-                raise ValueError(f"{len(rows)} rows from the episodes, {number_of_rows} in the batch")
-            layout = group_layout(rows)
-            sources = layout.pop("sources")
-            inputs = {(key, time): value for (module, key, time), value in critic_inputs.items() if module == module_id}
-            if inputs:
-                missing = [group_time for group_time, _ in sources if group_time not in inputs]
-                if missing:
-                    raise ValueError(
-                        f"group {missing[0][0][1]!r} at time {missing[0][1]}: no member's infos give "
-                        f"{CRITIC_OBSERVATION_INFORMATION_KEY!r}"
-                    )
-                table = tree.map_structure(lambda *leaves: np.stack(leaves), *[inputs[source] for source, _ in sources])
-            else:
-                entry_rows = np.array([row for _, row in sources], dtype=np.int64)
-                table = tree.map_structure(lambda column: select_rows(column, entry_rows), module_batch[Columns.OBS])
-            module_batch.update(layout)
-            module_batch[CRITIC_TABLE_COLUMN] = table
+        modules = [module_id for module_id in rows_by_module if module_id in batch]
+        for module_id in modules:
+            number_of_rows = len(batch[module_id][Columns.REWARDS])
+            if len(rows_by_module[module_id]) != number_of_rows:
+                raise ValueError(f"{len(rows_by_module[module_id])} rows from the episodes, {number_of_rows} in the batch")
+        if self.shared_critic is None:
+            for module_id in modules:
+                self._write_table(batch, module_id, [module_id], rows_by_module, inputs_by_module)
+        elif modules:
+            batch[self.shared_critic] = {}
+            self._write_table(batch, self.shared_critic, modules, rows_by_module, inputs_by_module)
         return batch
+
+    @staticmethod
+    def _write_table(batch: dict, critic: str, modules: List[str], rows_by_module: dict, inputs_by_module: dict) -> None:
+        """The table of the rows of ``modules``, one module after the other, into the batch of ``critic``."""
+        layout = group_layout([row for module_id in modules for row in rows_by_module[module_id]])
+        sources = layout.pop("sources")
+        inputs = {group_time: value for module_id in modules for group_time, value in inputs_by_module[module_id].items()}
+        if inputs:
+            missing = [group_time for group_time, _ in sources if group_time not in inputs]
+            if missing:
+                raise ValueError(
+                    f"group {missing[0][0][1]!r} at time {missing[0][1]}: no member's infos give "
+                    f"{CRITIC_OBSERVATION_INFORMATION_KEY!r}"
+                )
+            table = tree.map_structure(lambda *leaves: np.stack(leaves), *[inputs[source] for source, _ in sources])
+        else:
+            entry_rows = np.array([row for _, row in sources], dtype=np.int64)
+            table = tree.map_structure(
+                lambda *columns: select_rows(np.concatenate(columns) if len(columns) > 1 else columns[0], entry_rows),
+                *[batch[module_id][Columns.OBS] for module_id in modules],
+            )
+        ends = np.cumsum([len(rows_by_module[module_id]) for module_id in modules])[:-1]
+        for column in (CRITIC_INDEX_COLUMN, WEIGHT_COLUMN):
+            for module_id, values in zip(modules, np.split(layout.pop(column), ends)):
+                batch[module_id][column] = values
+        batch[critic].update(layout)
+        batch[critic][CRITIC_TABLE_COLUMN] = table
 
 
 class TableLayout:

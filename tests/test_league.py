@@ -1,6 +1,8 @@
 """The league (league/): its checkpoints and results; then trainings of a small game of two teams, the checkpoints'
 agents hidden from RLlib."""
 
+import json
+import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -10,9 +12,10 @@ import numpy as np
 import pytest
 import ray
 import ray.cloudpickle
+import torch
 from ray.rllib.algorithms.callbacks import DefaultCallbacks
 from ray.rllib.env.multi_agent_env import MultiAgentEnv
-from ray.tune.registry import ENV_CREATOR, _global_registry
+from ray.tune.registry import ENV_CREATOR, _global_registry, register_env
 
 from maxalaar_reinforcement_learning.configuration.experimentation_configuration import ExperimentationConfiguration
 from maxalaar_reinforcement_learning.configuration.league_configuration import LeagueConfiguration
@@ -21,7 +24,9 @@ from maxalaar_reinforcement_learning.group_critic.group_critic_table import (
     TIME_INFORMATION_KEY,
 )
 from maxalaar_reinforcement_learning.league.league import MINIMUM_GAMES, UNIFORM_SHARE, League
-from maxalaar_reinforcement_learning.league.league_environment import LeagueEnvironment
+from maxalaar_reinforcement_learning.league.league_environment import LeagueEnvironment, checkpoint_weights, policy_weights
+from maxalaar_reinforcement_learning.evaluation.play_against_initial_policy import play_against_initial_policy
+from maxalaar_reinforcement_learning.monitoring.curves import common_curves
 from maxalaar_reinforcement_learning.training.build_algorithm_configuration import build_algorithm_configuration
 from maxalaar_reinforcement_learning.training.run_training import (
     create_training_version,
@@ -49,7 +54,23 @@ def test_the_most_beaten_checkpoints_are_removed_with_their_weights(tmp_path: Pa
     league.remove_beaten(2)
     assert [checkpoint.name for checkpoint in League(tmp_path).checkpoints] == ["hard", "new"]
     assert sorted(path.name for path in tmp_path.iterdir()) == ["hard.npz", "league.json", "new.npz"]
-    assert league.hardest().name == "hard"
+    assert league.hardest().name == league.easiest().name == "hard"
+
+
+def test_the_hardest_and_the_easiest(tmp_path: Path):
+    league = league_with(tmp_path, {"easy": 0.9, "hard": 0.2, "medium": 0.6}, games=50)
+    assert (league.hardest().name, league.easiest().name) == ("hard", "easy")
+    assert league.hardest().victory_rate == pytest.approx(11 / 52)
+    assert league.easiest().victory_rate == pytest.approx(46 / 52)
+
+
+def test_every_game_is_kept(tmp_path: Path):
+    league = league_with(tmp_path, {"a": 1.0})
+    league.record([("a", 1.0), ("removed", 0.0)], iteration=3)
+    league.record([("a", 0.5)], iteration=4)
+    assert (tmp_path / "games.csv").read_text().split() == [
+        "iteration,checkpoint,result", "3,a,1", "3,removed,0", "4,a,0.5"
+    ]
 
 
 def test_a_checkpoint_without_enough_games_is_neither_removed_nor_the_hardest(tmp_path: Path):
@@ -70,6 +91,17 @@ def test_the_checkpoints_that_beat_the_policy_are_drawn_the_most(tmp_path: Path)
 
 def test_an_empty_league_gives_no_checkpoint(tmp_path: Path):
     assert League(tmp_path / "none").draw(np.random.default_rng(0)) is None
+
+
+def test_a_checkpoint_holds_the_weights_of_every_policy(tmp_path: Path):
+    other = {"layer.weight": np.zeros((2, 2), np.float32)}
+    League(tmp_path).add("checkpoint", checkpoint_weights({"policy": WEIGHTS, "other": other}))
+    _, weights = League(tmp_path).draw(np.random.default_rng(0))
+    assert np.array_equal(policy_weights(weights, "policy")["layer.weight"], WEIGHTS["layer.weight"])
+    assert np.array_equal(policy_weights(weights, "other")["layer.weight"], other["layer.weight"])
+    with pytest.raises(ValueError, match="no policy"):
+        policy_weights(weights, "third")
+    assert policy_weights(WEIGHTS, "any") is WEIGHTS  # made before: its only policy's
 
 
 # ── A game ────────────────────────────────────────────────────────────────────
@@ -272,7 +304,8 @@ def test_the_learner_only_sees_the_policy(two_teams: Path, algorithm_name: str, 
             result = algorithm.train()
         runners = algorithm.env_runner_group
         # The checkpoints play with their own weights, whatever the policy became since.
-        checkpoints = [dict(np.load(path)) for path in (two_teams / "version_0" / "league").glob("*.npz")]
+        files = (two_teams / "version_0" / "league").glob("*.npz")
+        checkpoints = [policy_weights(dict(np.load(path)), "policy") for path in files]
         opponents = runners.foreach_env_runner(
             lambda runner: [
                 environment.unwrapped._opponent._module["policy"].get_state()
@@ -307,6 +340,44 @@ def test_the_learner_only_sees_the_policy(two_teams: Path, algorithm_name: str, 
         algorithm.stop()
 
 
+@pytest.mark.parametrize("export", [True, False])
+def test_the_checkpoints_are_exported_when_asked(two_teams: Path, export: bool):
+    onnxruntime = pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxscript")
+    configuration = two_teams_configuration(two_teams, "PPO", group_critic=True)
+    configuration.reinforcement_learning_configuration.export_policies_at_checkpoint = export
+    initialize_ray(configuration)
+    _, algorithm_configuration = build_algorithm_configuration(configuration, two_teams / "version_0")
+    algorithm = algorithm_configuration.build_algo()
+    directory = two_teams / "version_0" / "league"
+    try:
+        algorithm.train()
+        for process in multiprocessing.active_children():
+            process.join(120)
+        exported = directory / "iteration_000001" / "policies" / "policy"
+        assert exported.exists() == export
+        if not export:
+            return
+        assert json.loads((exported / "policy.json").read_text())["training_iteration"] == 1
+        # The same actions as the league's weights.
+        module = algorithm.config.get_multi_rl_module_spec(spaces=algorithm.spaces, inference_only=True).build()["policy"].cpu()
+        module.set_state(policy_weights(dict(np.load(directory / "iteration_000001.npz")), "policy"))
+        observations = np.linspace(0, 1, 11, dtype=np.float32)[:, None]
+        with torch.no_grad():
+            logits = module.forward_inference({"obs": torch.from_numpy(observations)})["action_dist_inputs"]
+        session = onnxruntime.InferenceSession(str(exported / "policy.onnx"))
+        (actions,) = session.run(None, {session.get_inputs()[0].name: observations})
+        assert np.array_equal(actions, logits.argmax(-1).numpy())
+        # Removed from the league, still playable.
+        league = League(directory)
+        league.record([("iteration_000001", 1.0)] * MINIMUM_GAMES)
+        league.add("other", WEIGHTS)
+        league.remove_beaten(1)
+        assert not (directory / "iteration_000001.npz").exists() and (exported / "policy.onnx").exists()
+    finally:
+        algorithm.stop()
+
+
 def test_the_evaluation_plays_without_the_league(two_teams: Path):
     configuration = two_teams_configuration(two_teams, "PPO", group_critic=False)
     _, algorithm_configuration = build_algorithm_configuration(configuration, two_teams / "version_0")
@@ -315,6 +386,47 @@ def test_the_evaluation_plays_without_the_league(two_teams: Path):
     evaluation = algorithm_configuration.get_evaluation_config_object()
     assert isinstance(create(algorithm_configuration.env_config), LeagueEnvironment)
     assert type(create(evaluation.env_config)).__name__ == "TwoTeams"
+
+
+@pytest.mark.parametrize("with_league", [True, False])
+def test_the_evaluation_plays_against_the_initial_policy(two_teams: Path, with_league: bool):
+    configuration = two_teams_configuration(two_teams, "PPO", group_critic=True)
+    reinforcement_learning = configuration.reinforcement_learning_configuration
+    reinforcement_learning.evaluation_function = play_against_initial_policy
+    reinforcement_learning.evaluation_interval = 4
+    reinforcement_learning.evaluation_duration = 31  # not a multiple of the runners
+    if not with_league:
+        reinforcement_learning.league = None
+    initialize_ray(configuration)
+    _, algorithm_configuration = build_algorithm_configuration(configuration, two_teams / "version_0")
+    if not with_league:
+        register_env("TwoTeams", lambda env_config: TwoTeams(env_config))  # the league registers it otherwise
+    algorithm = algorithm_configuration.build_algo()
+    file = two_teams / "version_0" / "initial_policy.npz"
+    try:
+        initial = policy_weights(dict(np.load(file)), "policy")
+        learnt = algorithm.learner_group.get_state(inference_only=True)["learner"]["rl_module"]["policy"]
+        assert all(np.array_equal(initial[name], learnt[name]) for name in initial)
+        against_itself = algorithm.evaluate()["env_runners"]  # without exploration, the same on both sides: draws
+        assert against_itself["games_against_initial_policy"] == 31
+        assert against_itself["reward_against_initial_policy"] == 0.0
+        assert against_itself["draw_rate_against_initial_policy"] == 1.0
+        for iteration in range(1, 9):
+            result = algorithm.train()
+            assert np.isnan(result["evaluation"]["env_runners"]["reward_against_initial_policy"]) == (iteration % 4 != 0)
+            # The training goes on with whole batches after the games.
+            assert result["env_runners"]["num_module_steps_sampled"]["policy"] >= 1400
+        evaluation = result["evaluation"]["env_runners"]
+        assert common_curves(result)["environment/reward_against_initial_policy"] == evaluation["reward_against_initial_policy"]
+        rates = [evaluation[f"{kind}_rate_against_initial_policy"] for kind in ("victory", "draw", "defeat")]
+        assert sum(rates) == pytest.approx(1.0)
+        assert evaluation["reward_against_initial_policy"] == pytest.approx(rates[0] - rates[2])
+        # Action 1 always wins: an untrained policy is beaten, or already plays it.
+        assert rates[2] == 0.0
+        assert all(np.array_equal(value, np.load(file)[f"policy/{name}"]) for name, value in initial.items())
+        assert algorithm.env_runner_group.num_healthy_remote_workers() == 2
+    finally:
+        algorithm.stop()
 
 
 class FailsOnceAtTheSeventhIteration(DefaultCallbacks):

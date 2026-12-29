@@ -88,11 +88,11 @@ def observation(value: float) -> np.ndarray:
     return np.array([value], np.float32)
 
 
-def two_groups_episode(steps: int = 3) -> MultiAgentEpisode:
+def two_groups_episode(steps: int = 3, policy_of=lambda agent: "policy") -> MultiAgentEpisode:
     """Group A: a1 and a2, a2 dies at time 1. Group B: b1. A wins at time 3. The observation holds the group's value
     at that time (0 for the dead a2). ``steps``: the steps played, fewer for a game still going on."""
     agents = ["a1", "a2", "b1"]
-    episode = MultiAgentEpisode(agent_to_module_mapping_fn=lambda agent, episode: "policy")
+    episode = MultiAgentEpisode(agent_to_module_mapping_fn=lambda agent, episode: policy_of(agent))
     group = {"a1": "A", "a2": "A", "b1": "B"}
     episode.add_env_reset(
         observations={"a1": observation(0.5), "a2": observation(0.5), "b1": observation(-0.5)},

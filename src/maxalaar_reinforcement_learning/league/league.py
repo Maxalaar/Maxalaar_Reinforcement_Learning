@@ -1,4 +1,5 @@
-"""The league's folder: the weights of the checkpoints (<name>.npz) and their results (league.json).
+"""The league's folder: the weights of the checkpoints (<name>.npz), their latest results (league.json) and
+every game played against them (games.csv: iteration, checkpoint, result).
 
 Written by the algorithm only (LeagueCallback); the environment runners read it at each new game.
 """
@@ -12,6 +13,7 @@ from typing import Optional
 import numpy as np
 
 LEAGUE_FILE_NAME = 'league.json'
+GAMES_FILE_NAME = 'games.csv'
 # The victory rate against a checkpoint is over the latest games against it: the policy changes.
 WINDOW = 50
 # Games against a checkpoint before its victory rate is trusted (to remove it, to show it).
@@ -56,8 +58,16 @@ class League:
         self.checkpoints = [checkpoint for checkpoint in self.checkpoints if checkpoint.name != name] + [LeagueCheckpoint(name)]
         self._save()
 
-    def record(self, outcomes: list[tuple[str, float]]) -> None:
-        """The policy's results against checkpoints; those against one removed meanwhile are dropped."""
+    def record(self, outcomes: list[tuple[str, float]], iteration: Optional[int] = None) -> None:
+        """The policy's results against checkpoints; those against one removed meanwhile count only in games.csv,
+        written when ``iteration`` is given (a training resumed after a failure plays some iterations again)."""
+        if iteration is not None:
+            file = self.directory / GAMES_FILE_NAME
+            new = not file.exists()
+            with open(file, 'a') as opened:
+                if new:
+                    opened.write('iteration,checkpoint,result\n')
+                opened.writelines(f'{iteration},{name},{outcome:g}\n' for name, outcome in outcomes)
         by_name = {checkpoint.name: checkpoint for checkpoint in self.checkpoints}
         for name, outcome in outcomes:
             if name in by_name:
@@ -83,6 +93,11 @@ class League:
         """The measured checkpoint the policy beats the least."""
         measured = [checkpoint for checkpoint in self.checkpoints if checkpoint.is_measured]
         return min(measured, key=lambda checkpoint: checkpoint.victory_rate) if measured else None
+
+    def easiest(self) -> Optional[LeagueCheckpoint]:
+        """The measured checkpoint the policy beats the most."""
+        measured = [checkpoint for checkpoint in self.checkpoints if checkpoint.is_measured]
+        return max(measured, key=lambda checkpoint: checkpoint.victory_rate) if measured else None
 
     # ── The environment runners ───────────────────────────────────────────────
     def probabilities(self) -> np.ndarray:

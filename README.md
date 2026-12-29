@@ -76,7 +76,10 @@ src/maxalaar_reinforcement_learning/
 ├── connectors/        connectors logging observations and actions
 ├── callbacks/         memory usage callback
 ├── checkpoints/       finding the best checkpoint, reading its configuration
+├── group_critic/      a critic per group of agents, for one policy or several (configuration.group_critic,
+                       configuration.group_critic_architecture)
 ├── league/            self-play against earlier checkpoints of the policy (configuration.league)
+├── evaluation/        a self-play against the policy it started from (configuration.evaluation_function)
 ├── export/            exported policies: ONNX and ncnn, beside each checkpoint
 ├── patches/           Ray fixes (see below)
 ├── environments/      registry, wrappers, one folder per environment

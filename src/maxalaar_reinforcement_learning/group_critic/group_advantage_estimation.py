@@ -11,10 +11,14 @@ In place of RLlib's GeneralAdvantageEstimation, after GroupCriticTable (group_cr
     5. the table leaves the batch, which PPO cuts into minibatches, for critic_tables: GroupCriticLearner reads it there
        (CRITIC_INDEX_COLUMN gives each row its entry).
 
+With one critic for every policy (critic_module.py), all this is done once for the rows of all the policies: the same
+advantage for every member at a time step, standardized over them all. The batch of the critic's module then holds what it
+learns from: the entries where some member acts (CRITIC_INDEX_COLUMN), once each, and their value targets.
+
 Stateful (recurrent) modules are not supported.
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from ray.rllib.connectors.connector_v2 import ConnectorV2
 from ray.rllib.core.columns import Columns
@@ -47,12 +51,15 @@ class GroupAdvantageEstimation(ConnectorV2):
         gamma: float,
         lambda_: float,
         standardize_advantages: bool = True,
+        shared_critic: Optional[str] = None,
     ):
         super().__init__(input_observation_space, input_action_space)
         self.gamma = gamma
         self.lambda_ = lambda_
         self.standardize_advantages = standardize_advantages
-        # Module -> the critic table of the last batch ({Columns.OBS: the critic's inputs}), read by
+        # The module of the one critic of every policy; None: each policy's module has its own.
+        self.shared_critic = shared_critic
+        # Module (the critic's) -> the critic table of the last batch ({Columns.OBS: the critic's inputs}), read by
         # GroupCriticLearner.
         self.critic_tables: Dict[str, dict] = {}
 
@@ -65,36 +72,56 @@ class GroupAdvantageEstimation(ConnectorV2):
         **kwargs,
     ):
         self.critic_tables = {}
-        for module_id, module_batch in batch.items():
-            module = rl_module[module_id]
-            if not isinstance(module, ValueFunctionAPI):
-                continue
-            if CRITIC_INDEX_COLUMN not in module_batch:
-                raise ValueError("GroupAdvantageEstimation needs the columns of GroupCriticTable, run before it")
-            layout = table_layout(module_batch)
-            table = {Columns.OBS: module_batch[CRITIC_TABLE_COLUMN]}
-            for column in TABLE_COLUMNS:
-                del module_batch[column]
-
-            rewards = torch.as_tensor(module_batch[Columns.REWARDS])
-            critic_index = torch.as_tensor(module_batch[CRITIC_INDEX_COLUMN], device=rewards.device).long()
-            with torch.no_grad():
-                values = module.compute_values(table).reshape(-1).to(torch.float32)
-            entry_rewards = entry_mean(rewards, critic_index, layout.number_of_entries)
-            advantages = group_gae(
-                rewards=layout.time_major(entry_rewards),
-                values=layout.time_major(values),
-                bootstrap_values=layout.bootstrap_values(values),
-                lengths=layout.lengths,
-                gamma=self.gamma,
-                lambda_=self.lambda_,
-            )
-            entry_advantages = layout.per_entry(advantages)
-            row_advantages = per_row(entry_advantages, critic_index)
-            value_targets = per_row(entry_advantages + values, critic_index)
-            if self.standardize_advantages:
-                row_advantages = standardized(row_advantages, critic_index >= 0)
-            module_batch[Postprocessing.ADVANTAGES] = row_advantages
-            module_batch[Postprocessing.VALUE_TARGETS] = value_targets
-            self.critic_tables[module_id] = table
+        if self.shared_critic is not None:
+            if self.shared_critic in batch:
+                policies = [module_id for module_id in batch if module_id != self.shared_critic]
+                self._estimate(rl_module, batch, self.shared_critic, policies)
+            return batch
+        for module_id in list(batch):
+            if isinstance(rl_module[module_id], ValueFunctionAPI):
+                self._estimate(rl_module, batch, module_id, [module_id])
         return batch
+
+    def _estimate(self, rl_module: MultiRLModule, batch: Dict[str, Any], critic: str, policies: List[str]) -> None:
+        """The advantages and value targets of the rows of ``policies``, by the module ``critic``, whose batch holds
+        their table."""
+        if any(CRITIC_INDEX_COLUMN not in batch[policy] for policy in policies):
+            raise ValueError("GroupAdvantageEstimation needs the columns of GroupCriticTable, run before it")
+        critic_batch = batch[critic]
+        layout = table_layout(critic_batch)
+        table = {Columns.OBS: critic_batch[CRITIC_TABLE_COLUMN]}
+        for column in TABLE_COLUMNS:
+            del critic_batch[column]
+
+        # The rows of the policies, one policy after the other.
+        rewards = torch.cat([torch.as_tensor(batch[policy][Columns.REWARDS]) for policy in policies])
+        critic_index = torch.cat(
+            [torch.as_tensor(batch[policy][CRITIC_INDEX_COLUMN], device=rewards.device).long() for policy in policies]
+        )
+        with torch.no_grad():
+            values = rl_module[critic].compute_values(table).reshape(-1).to(torch.float32)
+        entry_rewards = entry_mean(rewards, critic_index, layout.number_of_entries)
+        advantages = group_gae(
+            rewards=layout.time_major(entry_rewards),
+            values=layout.time_major(values),
+            bootstrap_values=layout.bootstrap_values(values),
+            lengths=layout.lengths,
+            gamma=self.gamma,
+            lambda_=self.lambda_,
+        )
+        entry_advantages = layout.per_entry(advantages)
+        entry_targets = entry_advantages + values
+        row_advantages = per_row(entry_advantages, critic_index)
+        if self.standardize_advantages:
+            row_advantages = standardized(row_advantages, critic_index >= 0)
+        lengths = [len(batch[policy][Columns.REWARDS]) for policy in policies]
+        for policy, advantages_of_policy, targets_of_policy in zip(
+            policies, row_advantages.split(lengths), per_row(entry_targets, critic_index).split(lengths)
+        ):
+            batch[policy][Postprocessing.ADVANTAGES] = advantages_of_policy
+            batch[policy][Postprocessing.VALUE_TARGETS] = targets_of_policy
+        if critic not in policies:
+            acting = layout.is_step.nonzero().reshape(-1)
+            critic_batch[CRITIC_INDEX_COLUMN] = acting
+            critic_batch[Postprocessing.VALUE_TARGETS] = entry_targets[acting]
+        self.critic_tables[critic] = table

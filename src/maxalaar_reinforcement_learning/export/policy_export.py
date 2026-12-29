@@ -29,6 +29,7 @@ import enum
 import json
 import logging
 import multiprocessing
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,11 +38,14 @@ from typing import Any, Optional
 import gymnasium as gym
 import numpy as np
 import torch
+from ray import cloudpickle
 from ray.rllib.core import DEFAULT_MODULE_ID
 from ray.rllib.core.columns import Columns
 from ray.rllib.core.rl_module import MultiRLModule, RLModule
 from ray.rllib.utils.serialization import gym_space_to_dict
 from ray.tune import Callback
+
+from maxalaar_reinforcement_learning.group_critic.critic_module import GroupCriticModule
 
 POLICIES_DIRECTORY_NAME = 'policies'
 DESCRIPTION_FILE_NAME = 'policy.json'
@@ -353,13 +357,14 @@ def export_policy(
 
 def load_policy_modules(checkpoint_path: Path) -> dict[str, RLModule]:
     """The module of each policy of an algorithm checkpoint, on the CPU, in evaluation mode. Only the module: no
-    environment (it could launch a game), no Ray cluster."""
+    environment (it could launch a game), no Ray cluster. The critic of several policies (group_critic/critic_module.py)
+    is no policy: left out."""
     module_checkpoint_path = Path(checkpoint_path).resolve() / MODULE_CHECKPOINT_SUBPATH
     if not module_checkpoint_path.is_dir():
         raise ValueError('No module checkpoint in ' + str(module_checkpoint_path))
     module = RLModule.from_checkpoint(str(module_checkpoint_path))
     modules = {name: module[name] for name in module.keys()} if isinstance(module, MultiRLModule) else {DEFAULT_MODULE_ID: module}
-    return {name: policy.cpu().eval() for name, policy in modules.items()}
+    return {name: policy.cpu().eval() for name, policy in modules.items() if not isinstance(policy, GroupCriticModule)}
 
 
 def export_checkpoint_policies(
@@ -384,6 +389,43 @@ def _export_in_process(checkpoint_path: Path, information: dict, formats: tuple[
         export_checkpoint_policies(checkpoint_path, information, formats)
     except Exception:
         logger.exception('The policies of the checkpoint %s were not exported', checkpoint_path)
+        raise
+
+
+def export_weights_in_background(
+    module_specification,
+    weights: dict[str, dict[str, np.ndarray]],
+    directory: Path,
+    information: Optional[dict] = None,
+    formats: tuple[str, ...] = ('onnx',),
+):
+    """Export policies known by their weights ({policy: state}) to <directory>/policies/<policy>/, in a process of its
+    own (see PolicyExportCallback), returned without being waited for. ``module_specification``: the MultiRLModuleSpec
+    they are built from. ``directory`` can then be played as a checkpoint."""
+    # cloudpickle: the specification can hold classes that a plain pickle refuses.
+    arguments = cloudpickle.dumps((module_specification, weights, Path(directory), information or {}, tuple(formats)))
+    process = multiprocessing.get_context('spawn').Process(target=_export_weights, args=(arguments,), daemon=False)
+    process.start()
+    return process
+
+
+def _export_weights(arguments: bytes) -> None:
+    """export_weights_in_background's export, in its own process."""
+    # A module moves to the GPU when it sees one: the training needs it.
+    os.environ['CUDA_VISIBLE_DEVICES'] = ''
+    module_specification, weights, directory, information, formats = cloudpickle.loads(arguments)
+    try:
+        module = module_specification.build()
+        for policy, state in weights.items():
+            module[policy].set_state(state)
+            export_policy(
+                module[policy],
+                directory / POLICIES_DIRECTORY_NAME / policy,
+                {**information, 'policy': policy, 'checkpoint': str(directory)},
+                formats,
+            )
+    except Exception:
+        logger.exception('The policies of %s were not exported', directory)
         raise
 
 

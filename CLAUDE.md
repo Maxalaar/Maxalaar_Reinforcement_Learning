@@ -75,8 +75,20 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   critic's input only; put back for the policy (AddGroupObservationKeys, then GroupCriticLearner from the table).
   configuration.number_critic_only_iterations (PPO, 2026-12-24): the first iterations train the critic only, for a start
   from a checkpoint in a game whose rewards or rules changed; not started again by a resumed training.
+  One critic for several policies (decided with the same user, 2026-12-27; PPO): configuration.group_critic_architecture,
+  a GroupCriticModule (critic_module.py) named "critic" beside the policies, learner only: one table of every policy's
+  rows, the same advantage whatever the policy, its own optimizer; the minibatches are SharedCriticMinibatches' (RLlib's
+  would learn the smallest policy many more times). With initialization_checkpoint_path, a module missing from the
+  checkpoint starts from its only policy (RLlib ignores the names of weights that do not match: the class must check).
   With APPO (GroupCriticAPPOLearner: V-trace once per group, group_importance_ratio) the critic reads the agents'
   observations: no critic_observation in the infos, and group_observation_key_spaces is refused.
+
+- Evaluation of a self-play (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-29;
+  evaluation/play_against_initial_policy.py): configuration.evaluation_function = play_against_initial_policy, RLlib's
+  custom_evaluation_function: evaluation_duration games, without exploration, against the weights the training started
+  from (version_N/initial_policy.npz), apart from the league, on the training's runners. Curves
+  environment/reward_ (1 victory, 0 draw, -1 defeat), victory_rate_, draw_rate_, defeat_rate_against_initial_policy.
+  The league keeps 1, 0.5, 0 (other projects use it: Godot_Reinforcement_Learning); every game of it is in games.csv.
 
 - League (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-20; league/): configuration.league =
   LeagueConfiguration(self_play_share=0.5, checkpoint_frequency=100, number_checkpoints_to_keep=20), the three
@@ -86,9 +98,12 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   prioritized fictitious self-play) from version_N/league/ (league.json, <checkpoint>.npz). Full, the league drops the
   most beaten one, after 20 games against it at least. The opponent is part of the environment (the user's rule):
   LeagueEnvironment wraps it, registered under its name, and RLlib never sees the opponent's agents (not sampled, not
-  counted in train_batch_size). The evaluation plays without the league. Not for recurrent policies. One curve:
-  environment/victory_rate_against_hardest_checkpoint, a saw-tooth when all goes well (it falls at each new hardest
-  one); it does not measure absolute progress. The folder is not sent to Hugging Face.
+  counted in train_batch_size). The evaluation plays without the league. Not for recurrent policies. Two curves:
+  environment/victory_rate_against_hardest_checkpoint and _easiest_, the first a saw-tooth when all goes well (it falls at each new hardest
+  one); it does not measure absolute progress. With several policies, a checkpoint holds them all (<policy>/<parameter> in
+  its .npz) and plays them by the policy_mapping_function. Each checkpoint is also
+  exported to league/<name>/policies/ with export_policies_at_checkpoint (2026-12-29), kept once it left the league and
+  sent to Hugging Face; the rest of the folder is not.
 
 - Restarts without a supervisor (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-04): only
   train.py and continue_training.py are launched; the configuration

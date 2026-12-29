@@ -3,7 +3,8 @@
 The checkpoint plays inside the environment: the agents of the other groups are never shown to RLlib, which neither
 samples, counts nor trains on them, as if they were part of the game. Their actions go through RLlib's own connectors
 and the policy's module, built from the algorithm's configuration, so they play as the policy did when it was saved
-(its exploration included).
+(its exploration included). With several policies, a checkpoint holds them all, at the same iteration, and each of its
+agents plays with the one the training's policy_mapping_function gives it.
 """
 
 import copy
@@ -26,14 +27,35 @@ from maxalaar_reinforcement_learning.league.league import League
 LEAGUE_OPTIONS_KEY = 'league'
 # In env_config: False for the evaluation, whose games are without the league. Never given to the environment.
 USE_LEAGUE_KEY = 'use_league'
+# Between the policy and its parameter in a checkpoint's weights (no parameter has it in its name).
+POLICY_SEPARATOR = '/'
+
+
+def checkpoint_weights(states: dict[str, dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """The weights of every policy in one dictionary, as a checkpoint of the league keeps them."""
+    return {f'{policy}{POLICY_SEPARATOR}{name}': value for policy, state in states.items() for name, value in state.items()}
+
+
+def policy_weights(weights: dict[str, np.ndarray], policy: str) -> dict[str, np.ndarray]:
+    """One policy's, from a checkpoint's weights; those of a checkpoint made before the leagues of several policies
+    (2026-12-27: without the policy's name) are its only policy's, which played every agent."""
+    if not any(POLICY_SEPARATOR in name for name in weights):
+        return weights
+    prefix = policy + POLICY_SEPARATOR
+    chosen = {name.removeprefix(prefix): value for name, value in weights.items() if name.startswith(prefix)}
+    if not chosen:
+        raise ValueError(f'league: the checkpoint has no policy {policy!r}')
+    return chosen
 
 
 class CheckpointOpponent:
     """Plays agents with the weights of a league's checkpoint."""
 
-    def __init__(self, algorithm_configuration, policy: str, environment: MultiAgentEnv):
-        self._policy = policy
-        self._explore = algorithm_configuration.explore
+    def __init__(self, algorithm_configuration, policies: list[str], environment: MultiAgentEnv, explore: Optional[bool] = None):
+        """``explore``: None, as the training."""
+        self._policies = policies
+        self._policy_mapping = algorithm_configuration.policy_mapping_fn
+        self._explore = algorithm_configuration.explore if explore is None else explore
         single_spaces = (
             gym.spaces.Dict(environment.observation_spaces),
             gym.spaces.Dict(environment.action_spaces),
@@ -48,17 +70,19 @@ class CheckpointOpponent:
         self._module = algorithm_configuration.get_multi_rl_module_spec(
             spaces={**spaces, **module_spaces}, inference_only=True
         ).build()
-        if self._module[policy].is_stateful():
+        if any(self._module[policy].is_stateful() for policy in policies):
             raise NotImplementedError('league: a recurrent policy has a state from step to step, not kept here')
 
     def set_weights(self, weights: dict[str, np.ndarray]) -> None:
-        self._module[self._policy].set_state(weights)
+        """Every policy's, from the same checkpoint."""
+        for policy in self._policies:
+            self._module[policy].set_state(policy_weights(weights, policy))
 
     def actions(self, observations: dict, infos: dict) -> dict:
         if not observations:
             return {}
         # An episode of this step alone: what RLlib's connectors read.
-        episode = MultiAgentEpisode(agent_to_module_mapping_fn=lambda agent, episode, **kwargs: self._policy)
+        episode = MultiAgentEpisode(agent_to_module_mapping_fn=self._policy_mapping)
         episode.add_env_reset(observations=observations, infos=infos)
         common = {'episodes': [episode], 'explore': self._explore, 'rl_module': self._module, 'shared_data': {}}
         with torch.no_grad():
@@ -108,7 +132,7 @@ class LeagueEnvironment(MultiAgentEnv):
         self._checkpoint, self._opponent_agents, self.league_outcome = None, set(), None
         self._returns = defaultdict(float)
         if self._generator.random() >= self._self_play_share:
-            drawn = League(self._directory).draw(self._generator)
+            drawn = self._draw()
             if drawn is not None:
                 self._play_against(*drawn, observations, infos)
         self._see(observations, infos, set())
@@ -162,6 +186,10 @@ class LeagueEnvironment(MultiAgentEnv):
             {agent: infos.get(agent, {}) for agent in acting},
         )
 
+    def _draw(self) -> Optional[tuple[str, dict]]:
+        """The opponent of the next game: its name and its weights; None for self-play."""
+        return League(self._directory).draw(self._generator)
+
     def _shown(self, values: dict) -> dict:
         return {agent: value for agent, value in values.items() if agent not in self._opponent_agents}
 
@@ -191,7 +219,7 @@ def league_environment_creator(create_environment: Callable, algorithm_configura
             environment,
             options['directory'],
             options['self_play_share'],
-            lambda wrapped: CheckpointOpponent(algorithm_configuration, options['policy'], wrapped),
+            lambda wrapped: CheckpointOpponent(algorithm_configuration, options['policies'], wrapped),
         )
 
     return create

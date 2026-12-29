@@ -28,36 +28,71 @@ PROJECT_CURVES = Path('monitoring') / 'curves.py'
 SECTIONS = ['learning', 'environment', 'performance']
 
 
-def _policy_metrics(result: dict) -> dict:
-    """The learner metrics of the (first) policy."""
-    for name, values in result.get('learners', {}).items():
-        if name != '__all_modules__' and isinstance(values, dict):
-            return values
-    return {}
+def _module_metrics(result: dict) -> dict:
+    """Module -> its learner metrics: each policy, and the critic when it is a module of its own
+    (group_critic/critic_module.py)."""
+    return {
+        name: values
+        for name, values in result.get('learners', {}).items()
+        if name != '__all_modules__' and isinstance(values, dict)
+    }
+
+
+def _policy_curves(modules: dict) -> dict:
+    """The curves of the policies: 'learning/entropy' with one policy, 'learning/entropy_<policy>' each with several."""
+    # The critic's module has no entropy.
+    policies = {name: values for name, values in modules.items() if 'entropy' in values}
+    metrics = {'entropy': 'entropy', 'policy_loss': 'policy_loss', 'kullback_leibler': 'mean_kl_loss'}
+    return {
+        f'learning/{curve}{f"_{name}" if len(policies) > 1 else ""}': values.get(metric)
+        for name, values in sorted(policies.items())
+        for curve, metric in metrics.items()
+    }
 
 
 def _number(value) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
+def _opponent_curves(result: dict) -> dict:
+    """The results against other versions of the policy."""
+    league, evaluation = result.get('league', {}), (result.get('evaluation') or {}).get('env_runners') or {}
+    return {
+        # evaluation/play_against_initial_policy.py: the progress since the start of the training; the reward from -1
+        # (every game lost) to 1 (every game won), 0 as strong.
+        **{
+            f'environment/{metric}_against_initial_policy': evaluation.get(f'{metric}_against_initial_policy')
+            for metric in ('reward', 'victory_rate', 'draw_rate', 'defeat_rate')
+        },
+        # With a league (league/): against the earlier checkpoints it beats the least and the most. They jump when
+        # another checkpoint takes the place.
+        'environment/victory_rate_against_hardest_checkpoint': league.get('victory_rate_against_hardest'),
+        'environment/victory_rate_against_easiest_checkpoint': league.get('victory_rate_against_easiest'),
+    }
+
+
 def common_curves(result: dict) -> dict:
     """The curves of every reinforcement learning, from a training iteration's result, by section ('learning/entropy')."""
-    policy = _policy_metrics(result)
+    modules = _module_metrics(result)
+    # The critic's metrics: its own module's, or the policy's which holds it.
+    critic = next((values for values in modules.values() if 'vf_loss' in values), {})
+    invalid = [
+        values['minibatches_with_invalid_gradients']
+        for values in modules.values()
+        if 'minibatches_with_invalid_gradients' in values
+    ]
     runners = result.get('env_runners', {})
     seconds = _number(result.get('time_this_iter_s'))
     steps = _number(runners.get('num_env_steps_sampled'))
     chosen = {
-        'learning/entropy': policy.get('entropy'),
-        'learning/policy_loss': policy.get('policy_loss'),
-        'learning/kullback_leibler': policy.get('mean_kl_loss'),
-        'learning/critic_explained_variance': policy.get('vf_explained_var'),
-        'learning/critic_loss': policy.get('vf_loss'),
+        **_policy_curves(modules),
+        'learning/critic_explained_variance': critic.get('vf_explained_var'),
+        'learning/critic_loss': critic.get('vf_loss'),
         # Minibatches of the update with a NaN or infinite gradient (training/invalid_gradients.py): 0 is healthy.
-        'learning/invalid_gradients': policy.get('minibatches_with_invalid_gradients'),
+        'learning/invalid_gradients': sum(invalid) if invalid else None,
         'environment/score': runners.get('episode_return_mean'),
         'environment/length': runners.get('episode_len_mean'),
-        # With a league (league/): against its earlier checkpoint it beats the least. It falls when another one takes its place.
-        'environment/victory_rate_against_hardest_checkpoint': result.get('league', {}).get('victory_rate_against_hardest'),
+        **_opponent_curves(result),
         'performance/seconds_per_iteration': seconds,
         'performance/environment_steps_per_second': steps / seconds if steps and seconds else None,
         # The machine's memory used, desktop included: Ray's memory monitor kills a worker beyond
@@ -97,7 +132,7 @@ def page_curves(result: dict, extra: dict) -> dict:
 def definition() -> str:
     """An identifier of what the curves are: when it changes, the pages are written again."""
     return hashlib.sha256(
-        (inspect.getsource(common_curves) + inspect.getsource(page_name) + str(SECTIONS)
+        (inspect.getsource(common_curves) + inspect.getsource(_policy_curves) + inspect.getsource(_opponent_curves) + inspect.getsource(page_name) + str(SECTIONS)
          + (PROJECT_CURVES.read_text() if PROJECT_CURVES.exists() else '')).encode()
     ).hexdigest()
 

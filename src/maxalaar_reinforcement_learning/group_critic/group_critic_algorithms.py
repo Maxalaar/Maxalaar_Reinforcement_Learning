@@ -15,13 +15,18 @@ from ray.rllib.connectors.common import BatchIndividualItems
 
 from maxalaar_reinforcement_learning.group_critic.group_critic_table import GroupCriticTable
 
+# learner_config_dict entry: the module of the one critic of every policy (critic_module.py), absent or None without.
+SHARED_CRITIC_KEY = "group_critic_shared_critic"
+
 
 class _GroupCriticConfiguration:
     def build_learner_connector(self, input_observation_space, input_action_space, device=None):
         pipeline = super().build_learner_connector(input_observation_space, input_action_space, device)
         if not any(isinstance(connector, BatchIndividualItems) for connector in pipeline.connectors):
             raise ValueError("a critic per group needs RLlib's default learner connectors (BatchIndividualItems)")
-        pipeline.insert_after(BatchIndividualItems, GroupCriticTable())
+        pipeline.insert_after(
+            BatchIndividualItems, GroupCriticTable(shared_critic=self.learner_config_dict.get(SHARED_CRITIC_KEY))
+        )
         return pipeline
 
 

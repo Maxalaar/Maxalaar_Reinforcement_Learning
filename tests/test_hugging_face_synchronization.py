@@ -20,6 +20,8 @@ def test_the_results_policies_and_evaluations_are_shared():
         f'{VERSION}/reinforcement_learning_configuration.yaml',
         f'{TRIAL}/checkpoint_000120/policies/shared_policy/policy.onnx',
         f'{TRIAL}/checkpoint_000120/policies/shared_policy/policy.json',
+        f'{VERSION}/training/league/games.csv',
+        f'{VERSION}/training/league/iteration_000020/policies/shared_policy/policy.onnx',
         f'{VERSION}/evaluations/against_attack_nearest_2026-12-01.log',
     ):
         assert is_synchronized(path), path
@@ -32,6 +34,8 @@ def test_the_rest_of_the_checkpoints_and_the_state_of_tune_stay_here():
         f'{TRIAL}/checkpoint_000120/learner_group/learner/state.pkl',
         f'{TRIAL}/checkpoint_000120/learner_group/learner/rl_module/metadata.json',
         f'{TRIAL}/checkpoint_000120/env_runner/state.pkl',
+        f'{VERSION}/training/league/iteration_000020.npz',
+        f'{VERSION}/training/league/league.json',
         f'{TRIAL}/params.pkl',
         f'{TRIAL}/error.pkl',
         f'{TRIAL}/events.out.tfevents.1795947838.machine',

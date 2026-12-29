@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Optional, List, Callable, Dict, Set, Type, Union
 import yaml
 
+from gymnasium import Space
 from ray.rllib.algorithms.callbacks import DefaultCallbacks
 from ray.rllib.core.rl_module import RLModule
 from ray.rllib.core.rl_module.default_model_config import DefaultModelConfig
@@ -64,6 +65,12 @@ class ReinforcementLearningConfiguration:
         # is the same for every member, in their observations or once per group in the infos
         # (CRITIC_OBSERVATION_INFORMATION_KEY). With APPO, the batches are not cut into minibatches (minibatch_size None).
         self.group_critic: bool = False
+        # PPO with group_critic and several policies: the class of the one critic of them all, a module of its own
+        # (group_critic/critic_module.py: a GroupCriticModule), its model_config, and the space of its input. The
+        # policies' modules then learn their policy only, whatever critic they hold. None: each policy has its own.
+        self.group_critic_architecture: Optional[Type[RLModule]] = None
+        self.group_critic_architecture_configuration: Optional[Dict] = None
+        self.group_critic_observation_space: Optional[Space] = None
         # The group advantages standardized over the rows of action (mean 0, standard deviation 1), PPO's and APPO's.
         self.group_critic_standardize_advantages: bool = True
         # With group_critic and the critic's input in the infos: the observation keys the environment leaves out of its
@@ -75,7 +82,7 @@ class ReinforcementLearningConfiguration:
         self.group_importance_ratio: str = 'product'
 
         # League: self-play against earlier checkpoints of the policy too (league/); None: without. PPO or APPO,
-        # multi-agent, one policy.
+        # multi-agent; with several policies, a checkpoint holds them all.
         self.league: Optional[LeagueConfiguration] = None
 
         # DQN and APPO
@@ -134,6 +141,10 @@ class ReinforcementLearningConfiguration:
 
         # Evaluation
         self.evaluation_interval: int = 50
+        # In place of RLlib's own evaluation: a function (algorithm, evaluation_env_runner_group) -> (metrics, environment
+        # steps, agent steps). evaluation/play_against_initial_policy.py: evaluation_duration games of a self-play
+        # against the policy it started from, on the training's environment runners.
+        self.evaluation_function: Optional[Callable] = None
         self.evaluation_num_environment_runners: int | _NotProvided = NotProvided
         self.evaluation_duration_unit: str | _NotProvided = NotProvided
         self.evaluation_duration: int = 100
@@ -167,7 +178,7 @@ class ReinforcementLearningConfiguration:
         self.checkpoint_score_order: str = 'max'
         self.checkpoint_frequency: int = 50
         self.checkpoint_at_end: Optional[bool] = None
-        # Each checkpoint also gets its policies exported, playable without their code (export/policy_export.py;
+        # Each checkpoint (the league's too) also gets its policies exported, playable without their code (export/policy_export.py;
         # needs the "export" extra), in each of exported_policy_formats ('onnx', 'ncnn'). Only for a new training: a
         # resumed one keeps the callbacks it started with.
         self.export_policies_at_checkpoint: bool = False
