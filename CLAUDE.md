@@ -88,6 +88,8 @@ Thin personal layer over Ray RLlib (configurations, training, evaluation, export
   custom_evaluation_function: evaluation_duration games, without exploration, against the weights the training started
   from (version_N/initial_policy.npz), apart from the league, on the training's runners. Curves
   environment/reward_ (1 victory, 0 draw, -1 defeat), victory_rate_, draw_rate_, defeat_rate_against_initial_policy.
+  evaluation_reset_options (2026-12-30): given to the environment's reset for these games only, to measure one start of
+  an environment that has several.
   The league keeps 1, 0.5, 0 (other projects use it: Godot_Reinforcement_Learning); every game of it is in games.csv.
 
 - League (decided with Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-20; league/): configuration.league =

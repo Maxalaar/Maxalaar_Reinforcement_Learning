@@ -400,6 +400,7 @@ def _use_initial_policy(
             INITIAL_POLICY_OPTIONS_KEY: {
                 'file': str(Path(version_path).resolve() / 'initial_policy.npz'),
                 'policies': policies,
+                'reset_options': reinforcement_learning_configuration.evaluation_reset_options,
             },
         },
     )

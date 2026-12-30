@@ -145,6 +145,9 @@ class ReinforcementLearningConfiguration:
         # steps, agent steps). evaluation/play_against_initial_policy.py: evaluation_duration games of a self-play
         # against the policy it started from, on the training's environment runners.
         self.evaluation_function: Optional[Callable] = None
+        # The options given to the environment's reset at each game of play_against_initial_policy (None: none), for an
+        # environment whose training games start in several ways, only one of them to be measured.
+        self.evaluation_reset_options: Optional[dict] = None
         self.evaluation_num_environment_runners: int | _NotProvided = NotProvided
         self.evaluation_duration_unit: str | _NotProvided = NotProvided
         self.evaluation_duration: int = 100

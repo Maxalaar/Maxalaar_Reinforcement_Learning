@@ -4,6 +4,7 @@ Beyond_All_Reason_Reinforcement_Learning's user, 2026-12-29).
     configuration.evaluation_function = play_against_initial_policy
     configuration.evaluation_interval = 20   # iterations
     configuration.evaluation_duration = 200  # games
+    configuration.evaluation_reset_options = {...}  # given to the environment's reset for these games only; None: none
 
 In self-play, the policy's own results stay around a draw whatever it learns; the initial policy never changes. It is
 apart from the league (league/), whose games are for training. Its weights are kept in version_N/initial_policy.npz
@@ -22,6 +23,7 @@ several groups of agents (critic_group in the infos), whatever its rewards. The 
 import math
 import os
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import ray
@@ -92,11 +94,11 @@ class AgainstInitialPolicy(LeagueEnvironment):
         return INITIAL_POLICY_OPTIONS_KEY, self._weights
 
 
-def play_games(environment: AgainstInitialPolicy, player, games: int) -> tuple[list[float], int, int]:
+def play_games(environment: AgainstInitialPolicy, player, games: int, reset_options: Optional[dict] = None) -> tuple[list[float], int, int]:
     """The result of each game for ``player``, then the environment steps and the player's agent steps."""
     results, environment_steps, agent_steps = [], 0, 0
     for _ in range(games):
-        observations, infos = environment.reset()
+        observations, infos = environment.reset(options=reset_options)
         ended: set = set()
         while '__all__' not in ended:
             acting = [agent for agent in observations if agent not in ended]
@@ -114,7 +116,8 @@ def play_games(environment: AgainstInitialPolicy, player, games: int) -> tuple[l
 
 def _play_on_runner(runner, games: int, initial, current) -> tuple[list[float], int, int]:
     initial, current = ray.get([initial, current])
-    policies = runner.config.learner_config_dict[INITIAL_POLICY_OPTIONS_KEY]['policies']
+    options = runner.config.learner_config_dict[INITIAL_POLICY_OPTIONS_KEY]
+    policies = options['policies']
     # The training's environment, out of its league if it has one.
     trained = runner.env.envs[0].unwrapped
     environment = trained.environment if isinstance(trained, LeagueEnvironment) else trained
@@ -126,7 +129,7 @@ def _play_on_runner(runner, games: int, initial, current) -> tuple[list[float], 
         against = AgainstInitialPolicy(environment, initial, create_player)
         player = create_player(against)
         player.set_weights(current)
-        return play_games(against, player, games)
+        return play_games(against, player, games, options['reset_options'])
     finally:
         # The training's game was interrupted: as after RLlib's own sample(num_episodes=...).
         runner._needs_initial_reset = True

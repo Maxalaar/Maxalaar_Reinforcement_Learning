@@ -233,6 +233,7 @@ class TwoTeams(MultiAgentEnv):
 
     def reset(self, *, seed=None, options=None):
         self.time, self.score = 0, {"a": 0, "b": 0}
+        self.always_a_draw = (options or {}).get("always_a_draw", False)
         return self._state()
 
     def step(self, actions):
@@ -241,7 +242,7 @@ class TwoTeams(MultiAgentEnv):
         for agent, action in actions.items():
             self.score[agent[0]] += int(action)
         over = self.time == 10
-        difference = np.sign(self.score["a"] - self.score["b"]) if over else 0
+        difference = np.sign(self.score["a"] - self.score["b"]) if over and not self.always_a_draw else 0
         rewards = {agent: float(difference if agent[0] == "a" else -difference) for agent in self.agents}
         observations, infos = self._state()
         return observations, rewards, {"__all__": over}, {"__all__": False}, infos
@@ -388,13 +389,14 @@ def test_the_evaluation_plays_without_the_league(two_teams: Path):
     assert type(create(evaluation.env_config)).__name__ == "TwoTeams"
 
 
-@pytest.mark.parametrize("with_league", [True, False])
-def test_the_evaluation_plays_against_the_initial_policy(two_teams: Path, with_league: bool):
+@pytest.mark.parametrize("with_league, reset_options", [(True, None), (False, None), (True, {"always_a_draw": True})])
+def test_the_evaluation_plays_against_the_initial_policy(two_teams: Path, with_league: bool, reset_options):
     configuration = two_teams_configuration(two_teams, "PPO", group_critic=True)
     reinforcement_learning = configuration.reinforcement_learning_configuration
     reinforcement_learning.evaluation_function = play_against_initial_policy
     reinforcement_learning.evaluation_interval = 4
     reinforcement_learning.evaluation_duration = 31  # not a multiple of the runners
+    reinforcement_learning.evaluation_reset_options = reset_options
     if not with_league:
         reinforcement_learning.league = None
     initialize_ray(configuration)
@@ -423,6 +425,8 @@ def test_the_evaluation_plays_against_the_initial_policy(two_teams: Path, with_l
         assert evaluation["reward_against_initial_policy"] == pytest.approx(rates[0] - rates[2])
         # Action 1 always wins: an untrained policy is beaten, or already plays it.
         assert rates[2] == 0.0
+        if reset_options is not None:  # given to the games of the evaluation, not to those of the training
+            assert rates[1] == 1.0
         assert all(np.array_equal(value, np.load(file)[f"policy/{name}"]) for name, value in initial.items())
         assert algorithm.env_runner_group.num_healthy_remote_workers() == 2
     finally:
